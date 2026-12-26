@@ -6,9 +6,9 @@ import type { Posture, SurgeryResponse, HistoryItem, SkillInfo } from "../types/
 const MAX_PROMPT_LENGTH = 4000;
 const FETCH_TIMEOUT_MS = 45000;
 const STORAGE_KEY = "prompt_enhancer_history";
-const FASTAPI_ENDPOINT = "http://127.0.0.1:8000/api/enhance";
-const FASTAPI_SKILLS_ENDPOINT = "http://127.0.0.1:8000/api/skills";
-const LOCAL_FALLBACK = "/api/enhance";
+const ENHANCE_ENDPOINT = "/api/enhance";
+const SKILLS_ENDPOINT = "/api/skills";
+const STREAM_ERROR_SUFFIX = "\n\n[[ENHANCER_STREAM_ERROR]]";
 
 const FALLBACK_SKILLS: SkillInfo[] = [
   { id: "plan", command: "/plan", name: "Plan", description: "Create a step-by-step architectural and execution plan before coding." },
@@ -17,6 +17,9 @@ const FALLBACK_SKILLS: SkillInfo[] = [
   { id: "boost", command: "/boost", name: "Boost", description: "Deep thinking, strategic planning, and rigorous verification." },
   { id: "grill-me", command: "/grill-me", name: "Grill Me", description: "Interactive interview to resolve ambiguous design decisions." },
   { id: "goal", command: "/goal", name: "Goal Mode", description: "Extra-thorough autonomous execution until the goal is achieved." },
+  { id: "browser", command: "/browser", name: "Browser", description: "Inspect, click, test, or verify live web pages and web apps in a real browser." },
+  { id: "schedule", command: "/schedule", name: "Schedule", description: "Set up a recurring cron automation or one-time background timer." },
+  { id: "learn", command: "/learn", name: "Learn", description: "Persist a discovered setup, fix, or workflow preference as a reusable project rule or skill." },
 ];
 
 export interface UsePromptEnhancerReturn {
@@ -54,7 +57,15 @@ export function usePromptEnhancer(): UsePromptEnhancerReturn {
   const [error, setError] = useState<string>("");
   const [copied, setCopied] = useState<boolean>(false);
   const [surgeryData, setSurgeryData] = useState<SurgeryResponse | null>(null);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>(() => {
+    if (typeof window === "undefined") return [];
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return saved ? (JSON.parse(saved) as HistoryItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [showHistory, setShowHistory] = useState<boolean>(false);
   const [availableSkills, setAvailableSkills] = useState<SkillInfo[]>(FALLBACK_SKILLS);
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
@@ -63,14 +74,9 @@ export function usePromptEnhancer(): UsePromptEnhancerReturn {
   const copyTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect((): (() => void) => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) setHistory(JSON.parse(saved) as HistoryItem[]);
-    } catch {}
-
     void (async (): Promise<void> => {
       try {
-        const res = await fetch(FASTAPI_SKILLS_ENDPOINT);
+        const res = await fetch(SKILLS_ENDPOINT);
         if (res.ok) {
           const data = (await res.json()) as { skills?: SkillInfo[] };
           if (Array.isArray(data.skills) && data.skills.length > 0) {
@@ -133,56 +139,60 @@ export function usePromptEnhancer(): UsePromptEnhancerReturn {
       setCopied(false);
 
       try {
-        let res: Response | null = null;
-        let isFastApi = false;
-        try {
-          res = await fetch(FASTAPI_ENDPOINT, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ prompt: textToEnhance, posture: activePosture, mode: "surgery", selected_skills: selectedSkills }),
-            signal: controller.signal,
-          });
-          if (res.ok) isFastApi = true;
-        } catch {}
-
-        if (!isFastApi || !res || !res.ok) {
-          res = await fetch(LOCAL_FALLBACK, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ prompt: textToEnhance, posture: activePosture, stream: true, selected_skills: selectedSkills }),
-            signal: controller.signal,
-          });
-        }
+        const res = await fetch(ENHANCE_ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: textToEnhance,
+            posture: activePosture,
+            mode: "surgery",
+            selected_skills: selectedSkills,
+          }),
+          signal: controller.signal,
+        });
 
         if (!res.ok) {
           const errData = (await res.json().catch((): null => null)) as { detail?: string; error?: string } | null;
           throw new Error(errData?.detail ?? errData?.error ?? `Request failed (${res.status})`);
         }
 
-        if (isFastApi) {
+        const contentType = res.headers.get("content-type") ?? "";
+        if (contentType.includes("text/plain")) {
+          const prov = res.headers.get("x-provider") ?? "unknown";
+          setProvider(prov);
+          setDegraded(res.headers.get("x-degraded") === "true");
+          if (!res.body) throw new Error("Streaming response has no body");
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let accum = "";
+          let interrupted = false;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            accum += decoder.decode(value, { stream: true });
+            if (accum.includes(STREAM_ERROR_SUFFIX)) {
+              interrupted = true;
+              accum = accum.split(STREAM_ERROR_SUFFIX)[0];
+              break;
+            }
+            setEnhanced(accum);
+          }
+          if (interrupted) {
+            setError("Enhancement was interrupted by the model provider.");
+            setEnhanced(accum.trim());
+            return;
+          }
+          const finalText = accum.trim();
+          setEnhanced(finalText);
+          if (finalText) saveToHistory(textToEnhance, finalText, activePosture, prov);
+        } else {
           const data = (await res.json()) as SurgeryResponse;
           const out = data.enhanced_prompt || data.result;
           setEnhanced(out);
           setSurgeryData(data);
-          setProvider(data.provider || "gemini");
-          setDegraded(data.provider === "freellmapi");
+          setProvider(data.provider || "unknown");
+          setDegraded(data.degraded ?? false);
           saveToHistory(textToEnhance, out, activePosture, data.provider, data);
-        } else {
-          const prov = res.headers.get("x-provider") ?? "gemini-flash-lite";
-          setProvider(prov);
-          setDegraded(res.headers.get("x-degraded") === "true");
-          if (res.body) {
-            const reader = res.body.getReader();
-            const decoder = new TextDecoder();
-            let accum = "";
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              accum += decoder.decode(value, { stream: true });
-              setEnhanced(accum);
-            }
-            if (accum.trim()) saveToHistory(textToEnhance, accum, activePosture, prov);
-          }
         }
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === "AbortError") {

@@ -7,32 +7,52 @@ import threading
 import ctypes
 import tkinter as tk
 import pyperclip
-import pyautogui
 import requests
-import keyboard
 
-# ─── Configuration & Logging ──────────────────────────────────────────
+try:
+    import pyautogui
+except Exception:  # pragma: no cover - headless Linux CI
+    pyautogui = None
+
+try:
+    import keyboard
+except Exception:  # pragma: no cover - non-Windows/CI
+    keyboard = None
+
+# ─── Configuration & Logging (deferred until runtime start) ──────────
 API_URL = os.environ.get("ENHANCER_API_URL", "http://127.0.0.1:8000/api/enhance")
+API_TOKEN = os.environ.get("ENHANCER_API_TOKEN", "").strip()
 
 _log_dir = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "PromptEnhancer")
-os.makedirs(_log_dir, exist_ok=True)
 _config_file = os.path.join(_log_dir, "config.json")
-
-logging.basicConfig(
-    filename=os.path.join(_log_dir, "widget.log"),
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-)
-log = logging.getLogger("enhancer")
-log.info("Prompt Enhancer widget initializing...")
-
-# Write accurate process ID to .pid file
 _pid_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".pid")
-try:
-    with open(_pid_file, "w") as f:
-        f.write(str(os.getpid()))
-except Exception as exc:
-    log.warning(f"Could not write .pid file: {exc}")
+
+log = logging.getLogger("enhancer")
+
+
+def init_widget_runtime() -> None:
+    """Create log/config locations and write the PID file once at startup.
+
+    Import must stay side-effect free so headless CI can import the module and
+    test the clipboard/hotkey logic without a display, writable profile, or
+    Windows-only APIs.
+    """
+    global _log_dir, _config_file, _pid_file
+    _log_dir = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "PromptEnhancer")
+    os.makedirs(_log_dir, exist_ok=True)
+    _config_file = os.path.join(_log_dir, "config.json")
+    _pid_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".pid")
+    logging.basicConfig(
+        filename=os.path.join(_log_dir, "widget.log"),
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+    )
+    log.info("Prompt Enhancer widget initializing...")
+    try:
+        with open(_pid_file, "w") as f:
+            f.write(str(os.getpid()))
+    except Exception as exc:
+        log.warning(f"Could not write .pid file: {exc}")
 
 BTN_SIZE   = 52   # diameter of the main circle
 SHADOW_OFF = 4    # shadow offset
@@ -92,6 +112,7 @@ class FloatingButton:
         )
         self.canvas.pack()
 
+        self._lock = threading.Lock()
         self._dragged   = False
         self._busy      = False
         self._pulse_r   = 0
@@ -108,11 +129,14 @@ class FloatingButton:
         self.canvas.bind("<Button-3>",        self._show_context_menu)
 
         try:
-            keyboard.add_hotkey(
-                "ctrl+shift+e",
-                lambda: threading.Thread(target=self._hotkey_process, daemon=True).start()
-            )
-            log.info("Registered global hotkey: Ctrl+Shift+E")
+            if keyboard is not None:
+                keyboard.add_hotkey(
+                    "ctrl+shift+e",
+                    lambda: threading.Thread(target=self._hotkey_process, daemon=True).start()
+                )
+                log.info("Registered global hotkey: Ctrl+Shift+E")
+            else:
+                log.warning("keyboard module unavailable; global hotkey disabled")
         except Exception as exc:
             log.error(f"Hotkey registration failed: {exc}")
 
@@ -255,7 +279,13 @@ class FloatingButton:
         self._dragged = False
 
     def _on_drag(self, event: tk.Event) -> None:
-        self._dragged = True
+        if not self._dragged:
+            dx = event.x - self._drag_start_x
+            dy = event.y - self._drag_start_y
+            # 4 px threshold: small jitter must not start a drag/click.
+            if abs(dx) < 4 and abs(dy) < 4:
+                return
+            self._dragged = True
         dx = event.x - self._drag_start_x
         dy = event.y - self._drag_start_y
         self.root.geometry(f"+{self.root.winfo_x() + dx}+{self.root.winfo_y() + dy}")
@@ -267,7 +297,10 @@ class FloatingButton:
     # ─── Click — enhance whatever is already on clipboard ───────────
 
     def _click_process(self) -> None:
-        self._busy = True
+        with self._lock:
+            if self._busy:
+                return
+            self._busy = True
         self._set_state("busy")
 
         try:
@@ -277,53 +310,91 @@ class FloatingButton:
             text = ""
 
         if not text:
-            self._busy = False
+            with self._lock:
+                self._busy = False
             self._set_state("idle")
             return
 
-        self._enhance_and_paste(text)
+        self._enhance_and_paste(text, original=text)
 
     # ─── Hotkey — auto-copy highlighted text, then enhance ──────────
 
     def _hotkey_process(self) -> None:
-        if self._busy:
-            return
-        self._busy = True
+        with self._lock:
+            if self._busy:
+                return
+            self._busy = True
         self._set_state("hotkey")
 
-        # Release modifier keys so they don't bleed into Ctrl+C
-        pyautogui.keyUp("shift")
-        pyautogui.keyUp("ctrl")
-        time.sleep(0.12)
-
+        original = ""
+        text = ""
         try:
-            pyperclip.copy("")            # clear so we can detect success
-            pyautogui.hotkey("ctrl", "c")
-            time.sleep(0.25)
-            text = pyperclip.paste().strip()
+            # Always back up the real clipboard before clearing it, so an
+            # empty selection restores the user's previous clipboard instead
+            # of pasting the old text over the active window.
+            try:
+                original = pyperclip.paste() or ""
+            except Exception as exc:
+                log.warning(f"Could not backup clipboard: {exc}")
+
+            try:
+                if pyautogui is None:
+                    raise RuntimeError("pyautogui is unavailable")
+                automation = pyautogui
+                # Release modifier keys so they don't bleed into Ctrl+C
+                automation.keyUp("shift")
+                automation.keyUp("ctrl")
+                time.sleep(0.12)
+                pyperclip.copy("")  # clear AFTER backup so empty selection is detectable
+                automation.hotkey("ctrl", "c")
+                time.sleep(0.25)
+                text = pyperclip.paste().strip()
+            except Exception as exc:
+                log.error(f"Hotkey copy sequence failed: {exc}")
+                text = ""
+
+            if not text:
+                if original:
+                    try:
+                        pyperclip.copy(original)
+                    except Exception:
+                        pass
+                with self._lock:
+                    self._busy = False
+                self._set_state("idle")
+                return
+
+            self._enhance_and_paste(text, original=original)
         except Exception as exc:
-            log.error(f"Hotkey copy sequence failed: {exc}")
-            text = ""
-
-        if not text:
-            log.warning("Hotkey: nothing was selected / copy blocked.")
-            self._busy = False
+            log.error(f"Hotkey processing failed: {exc}")
+            if original:
+                try:
+                    pyperclip.copy(original)
+                except Exception:
+                    pass
+            with self._lock:
+                self._busy = False
             self._set_state("idle")
-            return
-
-        self._enhance_and_paste(text)
 
     # ─── Shared API call & Safe Clipboard Restoration ───────────────
 
-    def _enhance_and_paste(self, text: str) -> None:
-        original = ""
-        try:
-            original = pyperclip.paste()
-        except Exception as exc:
-            log.warning(f"Could not backup clipboard: {exc}")
+    def _enhance_and_paste(self, text: str, original: str | None = None) -> None:
+        if original is None:
+            try:
+                original = pyperclip.paste()
+            except Exception as exc:
+                log.warning(f"Could not backup clipboard: {exc}")
+
+        if pyautogui is None:
+            log.error("pyautogui is unavailable; cannot paste enhanced prompt.")
+            with self._lock:
+                self._busy = False
+            self._flash_error()
+            return
 
         success = False
         try:
+            headers = {"Authorization": f"Bearer {API_TOKEN}"} if API_TOKEN else {}
             resp = requests.post(
                 API_URL,
                 json={
@@ -331,7 +402,8 @@ class FloatingButton:
                     "posture": self.posture,
                     "mode": "fast",
                 },
-                timeout=60
+                timeout=60,
+                headers=headers,
             )
             if resp.status_code == 200:
                 data = resp.json()
@@ -357,19 +429,21 @@ class FloatingButton:
             log.error(f"Enhancement error: {exc}")
             self._flash_error()
         finally:
-            # Restore original clipboard only on failure so user retains enhanced result
+            # Restore original clipboard only on failure so the user retains the enhanced result.
             if not success and original:
                 try:
                     time.sleep(0.1)
                     pyperclip.copy(original)
                 except Exception as exc:
                     log.warning(f"Could not restore clipboard: {exc}")
-            self._busy = False
+            with self._lock:
+                self._busy = False
             if success:
                 self._set_state("idle")
 
 
 if __name__ == "__main__":
+    init_widget_runtime()
     root = tk.Tk()
     FloatingButton(root)
     root.attributes("-topmost", True)

@@ -1,13 +1,16 @@
 import os
 import logging
+import socket
 from typing import Union, Dict, Any
-from fastapi import FastAPI, HTTPException, Request, Response, status
+from urllib.parse import urlparse
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from dotenv import load_dotenv
 
 from engine.models import EnhanceRequest, SurgeryResponse
 from engine.provider import adapter, get_configured_providers
+from engine.security import local_only
 from engine.skills import skill_registry
 
 load_dotenv()
@@ -25,17 +28,49 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Enable CORS for Next.js and desktop clients
+# CORS: explicit allowlist for the local Next.js dev server and widget origin.
+# No credentials are used, so wildcard credentialed requests are not possible.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["x-posture", "x-provider", "x-degraded"],
+    allow_origins=["http://localhost:3005", "http://127.0.0.1:3005"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["x-posture", "x-provider", "x-degraded", "x-request-id"],
 )
 
 API_PORT = int(os.environ.get("API_PORT", 8000))
+
+
+def _local_reachable(base_url: str) -> bool:
+    """Best-effort TCP probe for local provider endpoints (0.5s budget)."""
+    parsed = urlparse(base_url)
+    host = parsed.hostname
+    if not host:
+        return False
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        with socket.create_connection((host, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _provider_status() -> Dict[str, object]:
+    configured = get_configured_providers()
+    available: list[str] = []
+    for name in configured:
+        if name == "ollama" and not _local_reachable(adapter.ollama_base):
+            continue
+        if name == "freellmapi" and not _local_reachable(adapter.freellm_base):
+            continue
+        available.append(name)
+    return {
+        "configured_providers": configured,
+        "available_providers": available,
+        "last_provider": adapter.last_provider,
+        "last_degraded": adapter.last_degraded,
+    }
 
 
 @app.get("/health")
@@ -46,27 +81,28 @@ def health_check() -> Dict[str, Any]:
         "status": "ok",
         "service": "prompt-enhancer-engine",
         "port": API_PORT,
-        "providers": get_configured_providers(),
+        **_provider_status(),
         "skills_count": len(skill_registry.list_skills()),
     }
 
 
-@app.get("/v1/models")
+@app.get("/v1/models", dependencies=[Depends(local_only)])
 def list_openai_compatible_models() -> Dict[str, Any]:
     """OpenAI-compatible models listing so local port-8000 health/model scanners receive 200 OK instead of 404."""
-    return {
-        "object": "list",
-        "data": [
-            {
-                "id": adapter.gemini_model if adapter.gemini_key else "prompt-enhancer",
-                "object": "model",
-                "owned_by": "prompt-enhancer-engine",
-            }
-        ],
-    }
+    data = []
+    if adapter.gemini_key:
+        data.append({"id": adapter.gemini_model, "object": "model", "owned_by": "prompt-enhancer-engine"})
+    if adapter.openai_key:
+        data.append({"id": os.environ.get("OPENAI_MODEL", "gpt-4o-mini"), "object": "model", "owned_by": "prompt-enhancer-engine"})
+    if adapter.anthropic_key:
+        data.append({"id": os.environ.get("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022"), "object": "model", "owned_by": "prompt-enhancer-engine"})
+    if adapter.freellm_key or adapter.freellm_base:
+        data.append({"id": "auto", "object": "model", "owned_by": "prompt-enhancer-engine"})
+    data.append({"id": adapter.ollama_model, "object": "model", "owned_by": "prompt-enhancer-engine"})
+    return {"object": "list", "data": data}
 
 
-@app.get("/api/skills")
+@app.get("/api/skills", dependencies=[Depends(local_only)])
 def list_skills(q: str = "", reload: bool = False) -> Dict[str, Any]:
     """Lists available custom and auto-discovered ~/.gemini skills and slash commands."""
     if reload:
@@ -78,7 +114,7 @@ def list_skills(q: str = "", reload: bool = False) -> Dict[str, Any]:
     }
 
 
-@app.post("/api/enhance", response_model=None)
+@app.post("/api/enhance", response_model=None, dependencies=[Depends(local_only)])
 def enhance_prompt(req: EnhanceRequest) -> Union[SurgeryResponse, StreamingResponse, Dict[str, Any]]:
     """
     Unified enhancement endpoint.
@@ -94,7 +130,7 @@ def enhance_prompt(req: EnhanceRequest) -> Union[SurgeryResponse, StreamingRespo
 
     if len(clean_prompt) > 4000:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=413,
             detail=f"Prompt too long ({len(clean_prompt)}/4000 characters)",
         )
 
@@ -109,7 +145,7 @@ def enhance_prompt(req: EnhanceRequest) -> Union[SurgeryResponse, StreamingRespo
 
     # Mode 2: Fast Streaming
     if req.stream:
-        stream_gen = adapter.enhance_fast_stream(
+        stream_gen, provider, degraded = adapter.enhance_fast_stream_with_meta(
             prompt=clean_prompt,
             posture=req.posture,
             selected_skills=req.selected_skills,
@@ -119,7 +155,8 @@ def enhance_prompt(req: EnhanceRequest) -> Union[SurgeryResponse, StreamingRespo
             media_type="text/plain; charset=utf-8",
             headers={
                 "x-posture": req.posture,
-                "x-provider": "gemini" if adapter.gemini_key else "freellmapi",
+                "x-provider": provider,
+                "x-degraded": "true" if degraded else "false",
             },
         )
 

@@ -6,7 +6,7 @@ EnhanceMode = Literal["fast", "surgery"]
 
 
 class EnhanceRequest(BaseModel):
-    prompt: str = Field(..., max_length=4000, description="The raw prompt to enhance")
+    prompt: str = Field(..., description="The raw prompt to enhance")
     posture: PostureType = Field(default="architect", description="Enhancement posture style")
     mode: EnhanceMode = Field(default="fast", description="fast for streaming/text or surgery for structured Pydantic analysis")
     stream: bool = Field(default=False, description="Whether to stream the output")
@@ -34,4 +34,5 @@ class SurgeryResponse(BaseModel):
     rationale: str = Field(default="", description="1-2 sentence engineering justification of what was changed and why")
     applied_skills: List[str] = Field(default_factory=list, description="Skill slash commands injected or recommended for this prompt")
     provider: str = Field(default="gemini", description="AI provider that generated this response")
+    degraded: bool = Field(default=False, description="True when a fallback or offline provider produced the response")
     posture: PostureType = Field(default="architect", description="Active posture used")

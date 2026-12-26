@@ -1,0 +1,125 @@
+"""Contract and access-control tests for the FastAPI engine."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+import server
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    monkeypatch.delenv("ENHANCER_API_TOKEN", raising=False)
+
+    def _sync(**_kwargs):
+        return ("enhanced prompt", "offline-deterministic")
+
+    def _stream(*_args, **_kwargs):
+        def gen():
+            yield "hello"
+        return gen(), "offline-deterministic", True
+
+    monkeypatch.setattr(server.adapter, "enhance_fast_sync", _sync)
+    monkeypatch.setattr(server.adapter, "enhance_fast_stream_with_meta", _stream)
+    return TestClient(server.app)
+
+
+def test_non_loopback_host_is_forbidden(client):
+    resp = client.post(
+        "/api/enhance",
+        json={"prompt": "hello"},
+        headers={"host": "evil.example"},
+    )
+    assert resp.status_code == 403
+
+
+def test_cross_origin_request_is_forbidden(client):
+    resp = client.post(
+        "/api/enhance",
+        json={"prompt": "hello"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert resp.status_code == 403
+
+
+def test_allowed_origin_is_permitted(client):
+    resp = client.post(
+        "/api/enhance",
+        json={"prompt": "hello"},
+        headers={"Origin": "http://localhost:3005"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["result"] == "enhanced prompt"
+
+
+def test_cors_preflight_from_evil_origin_has_no_allow_origin(client):
+    resp = client.options(
+        "/api/enhance",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert resp.headers.get("access-control-allow-origin") is None
+
+
+def test_optional_bearer_token_is_required_when_configured(client, monkeypatch):
+    monkeypatch.setenv("ENHANCER_API_TOKEN", "test-token")
+    missing = client.post(
+        "/api/enhance",
+        json={"prompt": "hello"},
+        headers={"Origin": "http://localhost:3005"},
+    )
+    assert missing.status_code == 401
+
+    with_token = client.post(
+        "/api/enhance",
+        json={"prompt": "hello"},
+        headers={
+            "Origin": "http://localhost:3005",
+            "Authorization": "Bearer test-token",
+        },
+    )
+    assert with_token.status_code == 200
+
+
+def test_prompt_over_4000_chars_returns_413(client):
+    resp = client.post("/api/enhance", json={"prompt": "a" * 4001})
+    assert resp.status_code == 413
+
+
+def test_empty_prompt_returns_400(client):
+    resp = client.post("/api/enhance", json={"prompt": "   "})
+    assert resp.status_code == 400
+
+
+def test_wrong_prompt_type_returns_422(client):
+    resp = client.post("/api/enhance", json={"prompt": 123})
+    assert resp.status_code == 422
+
+
+def test_health_reports_configured_and_available_providers(client):
+    resp = client.get("/api/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "configured_providers" in body
+    assert "available_providers" in body
+    assert "last_provider" in body
+    assert body["status"] == "ok"
+
+
+def test_stream_response_has_actual_provider_headers(client):
+    resp = client.post("/api/enhance", json={"prompt": "hello", "stream": True})
+    assert resp.status_code == 200
+    assert resp.headers["x-provider"] == "offline-deterministic"
+    assert resp.headers["x-degraded"] == "true"
+    assert resp.text == "hello"
+
+
+def test_models_endpoint_returns_200_and_list(client):
+    resp = client.get("/v1/models")
+    assert resp.status_code == 200
+    assert isinstance(resp.json()["data"], list)
+    assert resp.json()["data"]

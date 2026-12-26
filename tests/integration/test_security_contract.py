@@ -100,6 +100,14 @@ def test_wrong_prompt_type_returns_422(client):
     assert resp.status_code == 422
 
 
+def test_more_than_three_selected_skills_returns_422(client):
+    resp = client.post(
+        "/api/enhance",
+        json={"prompt": "hello", "selected_skills": [f"/s{i}" for i in range(4)]},
+    )
+    assert resp.status_code == 422
+
+
 def test_health_reports_configured_and_available_providers(client):
     resp = client.get("/api/health")
     assert resp.status_code == 200

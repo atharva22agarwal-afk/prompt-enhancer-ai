@@ -134,6 +134,12 @@ def enhance_prompt(req: EnhanceRequest) -> Union[SurgeryResponse, StreamingRespo
             detail=f"Prompt too long ({len(clean_prompt)}/4000 characters)",
         )
 
+    if len(req.selected_skills) > 3:
+        raise HTTPException(
+            status_code=422,
+            detail="Select at most 3 skills",
+        )
+
     # Mode 1: Deep Surgery (Instructor structured JSON)
     if req.mode == "surgery":
         surgery_result: SurgeryResponse = adapter.enhance_surgery(

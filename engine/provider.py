@@ -446,6 +446,12 @@ class LLMProviderAdapter:
         for s in (selected_skills or []):
             if s not in skill_commands:
                 skill_commands.append(s)
+        # Total skill cap (explicit + auto), deterministic order.
+        deduped: List[str] = []
+        for cmd in skill_commands:
+            if cmd not in deduped:
+                deduped.append(cmd)
+        skill_commands = deduped[:3]
         skill_prefix = f"{' '.join(cmd if cmd.startswith('/') else f'/{cmd}' for cmd in skill_commands)}\n\n" if skill_commands else ""
         if posture == "razor":
             return f"{skill_prefix}Execute the following task concisely with zero fluff:\n\n{prompt_clean}\n\nConstraints: Output direct instructions, code, or bullet points only. Omit conversational filler."
@@ -501,6 +507,11 @@ class LLMProviderAdapter:
         for s in (selected_skills or []):
             if s not in matched_cmds:
                 matched_cmds.append(s)
+        deduped_cmds: List[str] = []
+        for cmd in matched_cmds:
+            if cmd not in deduped_cmds:
+                deduped_cmds.append(cmd)
+        matched_cmds = deduped_cmds[:3]
 
         return SurgeryResponse(
             result=enhanced,

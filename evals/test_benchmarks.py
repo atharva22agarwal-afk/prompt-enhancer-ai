@@ -1,7 +1,15 @@
 import re
 import pytest
+from dataclasses import dataclass, field
 from typing import List, Dict, Any
-from deepeval.test_case import LLMTestCase
+
+# Lightweight test-case stand-in for the golden scenarios; DeepEval is an
+# optional evaluation extra and is not required for the default test suite.
+@dataclass
+class LLMTestCase:
+    input: str
+    actual_output: str
+    retrieval_context: List[str] = field(default_factory=list)
 from fastapi.testclient import TestClient
 
 from engine.models import SurgeryResponse, EnhanceRequest, PostureType
@@ -139,6 +147,7 @@ FORBIDDEN_CHATTER = [
 ]
 
 
+@pytest.mark.network
 @pytest.mark.parametrize("scenario", GOLDEN_BENCHMARKS, ids=[s["id"] for s in GOLDEN_BENCHMARKS])
 def test_golden_prompt_intent_and_guardrails(scenario: Dict[str, Any]):
     """
@@ -180,6 +189,7 @@ def test_golden_prompt_intent_and_guardrails(scenario: Dict[str, Any]):
     assert test_case.actual_output == response.enhanced_prompt
 
 
+@pytest.mark.network
 def test_posture_density_differentiation():
     """Verifies that Razor posture produces significantly more concise output than Architect."""
     base_prompt = "build an authenticated rest api with user roles and permissions in express"
@@ -230,6 +240,7 @@ def test_input_boundary_sanitizer():
     assert "<user_input>" not in wrapped
 
 
+@pytest.mark.network
 def test_fastapi_server_endpoints():
     """Tests FastAPI /api/health and /api/enhance endpoints."""
     # Health check

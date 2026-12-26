@@ -64,10 +64,11 @@ Provide an ultra-fast, local-first **Prompt Intelligence Engine** that:
 - **Manual Override:** Any `selected_skills` passed in `EnhanceRequest` MUST be included.
 
 ### FR-4: Guardrails & Security
-- Wrap raw user input in `<user_input>...</user_input>` XML boundary tags (`wrap_input_boundary`) to prevent prompt injection inside user text from hijacking the enhancer.
+- Wrap raw user input in per-request nonce-delimited `<pe_…>…</pe_…>` XML boundary tags (`wrap_input_boundary_with_nonce`) so user text cannot spoof a fixed `<user_input>` block; this prevents prompt injection inside user text from hijacking the enhancer.
 - Strip conversational preambles/postambles (`strip_anti_chatter`, `AntiChatterStreamFilter`).
 - Validate leading slash commands on enhanced prompts (`validate_leading_skills`): unwraps accidental parentheses, strips any hallucinated `/command` not present in `SkillRegistry`, and caps auto-injected commands at 3.
 - Next.js `/api/enhance` restricts `Host` to `localhost` / `127.0.0.1` and enforces an in-memory sliding-window rate limit (`20` requests per `60s` per IP in `ratelimit.ts`).
+- The FastAPI server rejects prompts longer than 4,000 characters with `413`, rejects explicit skill lists longer than 3 with `422`, and requires loopback/allowed `Host` headers (or `ENHANCER_TESTING=1`) with optional bearer auth.
 
 ### FR-5: Multi-Provider Cascade & Graceful Degradation
 - Python backend (`engine/provider.py`) cascades in priority order starting from `DEFAULT_PROVIDER`: `gemini` → `freellmapi` → `openai` → `anthropic` → `ollama` → deterministic offline template.

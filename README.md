@@ -36,7 +36,7 @@ Most people type short, underspecified requests into AI tools (like *"build a RE
 | **Smart Skill & Slash-Command Injection** | Auto-discovers `SKILL.md` files from `~/.gemini` + [`skills.json`](skills.json) using local **BM25 + FastEmbed CPU hybrid search** and injects **0, 1, or up to 3 bare slash commands** (`/plan`, `/multiagent`, `/browser`) **only when required**. |
 | **3 Purpose-Built Postures** | Switch between **Architect** (technical rigor & contracts), **Razor** (ultra-concise, low-token), and **Maverick** (creative voice, zero AI clichés). |
 | **Prompt Surgery & Transparency** | See exactly what changed (`+injected` / `-pruned`), clarity score, reasoning demand, and engineering rationale in the Web UI. |
-| **Zero-Hallucination Guardrails** | Wraps raw input in `<user_input>` XML boundaries against prompt injection, strips conversational fluff (*"Here is your prompt:"*), and strips any `/command` not in `SkillRegistry`. |
+| **Zero-Hallucination Guardrails** | Wraps raw input in nonce-delimited XML boundaries (`<pe_…>`) against prompt injection, strips conversational fluff (*"Here is your prompt:"*), and strips any `/command` not in `SkillRegistry`. |
 | **Multi-Provider Resilience** | Primary **Google Gemini** (`gemini-3.5-flash-lite`) with automatic cascade to **FreeLLMAPI**, **OpenAI**, **Anthropic**, **Ollama**, and a deterministic offline fallback. |
 | **100% Local & Private** | Runs on `127.0.0.1` (`:8000` and `:3005`). Your API keys live only in local `.env.local` files (ignored by `.gitignore`). |
 
@@ -76,13 +76,25 @@ Most people type short, underspecified requests into AI tools (like *"build a RE
 - **Guardrails**: XML input boundary isolation, anti-chatter stream filter, and leading slash-command validation (`engine/guardrails.py`)
 - **AI Providers**: `google-genai` (`gemini-3.5-flash-lite` default), `openai` SDK (OpenAI / FreeLLMAPI / Ollama), optional `anthropic`
 - **Desktop Widget**: Tkinter, `pyperclip`, `pyautogui`, `keyboard`, `requests` (`widget.py`)
-- **Testing**: `pytest`, `deepeval` (`evals/`)
+- **Testing**: `pytest` (offline by default); DeepEval is an optional `[evals]` extra for live golden runs
 
 ### Next.js Web Dashboard (`prompt_local/`)
 - **Framework**: Next.js `16.3.4` (App Router), React `19.2.8`, TypeScript (strict)
 - **Styling & Icons**: Tailwind CSS v4 (`@tailwindcss/postcss`), `lucide-react`
-- **Streaming Fallback Route**: Vercel AI SDK (`ai` + `@ai-sdk/google`) in [`prompt_local/src/app/api/enhance/route.ts`](prompt_local/src/app/api/enhance/route.ts)
+- **Streaming Route**: Next.js BFF proxy (`prompt_local/src/app/api/enhance/route.ts` → `engine/provider.py`) with JSON/stream passthrough; the AI SDK was removed so there is one LLM implementation
 - **Diffing & Testing**: `diff` (`WordDiffViewer.tsx`), Vitest (`npm test`)
+
+---
+
+## Remediation notes (v2)
+
+This branch fixes the issues found in the audit and closes the operational loopholes around them:
+
+- **Backend**: loopback/Host allowlist with optional bearer auth, explicit 413 for prompts over 4,000 characters, 422 when more than 3 skills are selected, and a health endpoint that reports configured vs. available providers.
+- **Provider**: per-request nonce input boundaries (`<pe_…>`), cascade streams that commit each provider's chunks and set `x-provider`/`x-degraded` before the response starts, and default clarifying chips when the model omits them.
+- **Widget**: transactional clipboard restore (backup → clear → copy → restore), a threading lock, a 4 px drag threshold, and lazy runtime/PID/logging setup.
+- **Web**: single BFF proxy path with relative API calls, a stream-interruption sentinel surfaced by the hook, and `next typegen && tsc --noEmit` inside `npm run lint`.
+- **Packaging & tests**: `pyproject.toml` (wheel includes `engine/` and `skills.json`, DeepEval only in the optional `[evals]` extra), `requirements.txt` without the `deepeval`/`click` conflict, `pytest.ini` that marks live-provider tests and skips them by default, and a GitHub Actions matrix on Ubuntu/Windows plus a Web build job.
 
 ---
 
@@ -161,7 +173,7 @@ If a user gives you this repository link and asks you to set it up or run it, re
 2. Create `.env.local` and `prompt_local/.env.local` from `.env.example` / `prompt_local/.env.example` and ask the user for `GEMINI_API_KEY`.
 3. Start services (`START ENHANCER.bat` on Windows, or `uvicorn` + `npm run dev` on macOS/Linux).
 4. Verify `GET http://127.0.0.1:8000/api/health` returns `200 OK` and `http://localhost:3005` returns `200 OK`.
-5. Run verification tests: `py -m pytest evals/test_skills.py -v`, `py widget_test.py`, and `cd prompt_local && npm run lint && npm test`.
+5. Run verification tests: `py -m pytest -q` (offline; live benchmarks are skipped), `py -m pytest -q -m network` (live golden runs when keys are configured), `py widget_test.py`, and `cd prompt_local && npm run lint && npm test`.
 
 ---
 
@@ -200,16 +212,20 @@ prompt enhancer/
 ## Verification & Testing
 
 ```powershell
-# 1. Python hybrid skill retrieval, guardrails & FastAPI endpoint tests
-py -m pytest evals/test_skills.py -v
+# 1. Offline Python tests (live benchmarks are skipped by default)
+py -m pytest -q
 
-# 2. Desktop widget clipboard & hotkey unit tests
+# 2. Live benchmark suite (requires provider credentials; 17 tests)
+py -m pytest -q -m network
+
+# 3. Desktop widget clipboard & hotkey unit tests
 py widget_test.py
 
-# 3. Next.js TypeScript check & Vitest suite
+# 4. Next.js lint/typecheck, Vitest suite, and production build
 cd prompt_local
 npm run lint
 npm test
+npm run build
 ```
 
 ---

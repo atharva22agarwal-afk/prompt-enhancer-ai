@@ -1,0 +1,74 @@
+[
+  {
+    "id": "plan",
+    "command": "/plan",
+    "name": "Plan",
+    "description": "Create a step-by-step architectural and execution plan before writing code. Use when designing new systems, multi-file refactors, or complex features; do NOT use for trivial single-question lookups.",
+    "keywords": ["plan", "architecture", "design", "roadmap", "steps", "spec", "refactor", "system", "build"],
+    "source": "custom"
+  },
+  {
+    "id": "multiagent",
+    "command": "/multiagent",
+    "name": "Multi-Agent",
+    "description": "Delegate and coordinate parallel specialized agents across independent modules or files. Use when a large task splits cleanly into parallel sub-tasks or multi-angle reviews; do NOT use for small single-file edits.",
+    "keywords": ["multiagent", "multi-agent", "parallel", "agents", "subagent", "swarm", "delegate", "independent", "fan-out"],
+    "source": "custom"
+  },
+  {
+    "id": "teamwork",
+    "command": "/teamwork",
+    "name": "Teamwork",
+    "description": "Orchestrate an autonomous multi-agent team on a large end-to-end project. Use when building full-stack features requiring coordinated frontend, backend, and QA specialists.",
+    "keywords": ["teamwork", "team", "collaborate", "swarm", "orchestrate", "fullstack", "autonomous"],
+    "source": "custom"
+  },
+  {
+    "id": "boost",
+    "command": "/boost",
+    "name": "Boost",
+    "description": "Apply deep thinking, strategic analysis, multiple perspectives, and rigorous verification. Use for hard debugging, architecture tradeoffs, or high-stakes research; do NOT use for routine tasks.",
+    "keywords": ["complex", "debug", "research", "deep", "verify", "critical", "hard", "optimize", "tradeoff"],
+    "source": "custom"
+  },
+  {
+    "id": "grill-me",
+    "command": "/grill-me",
+    "name": "Grill Me",
+    "description": "Run an interactive interview to resolve ambiguous requirements and design decisions before building. Use when specs are vague or have multiple competing approaches.",
+    "keywords": ["unclear", "ambiguous", "interview", "clarify", "requirements", "decisions", "tradeoffs"],
+    "source": "custom"
+  },
+  {
+    "id": "goal",
+    "command": "/goal",
+    "name": "Goal Mode",
+    "description": "Run extra-thorough autonomous execution that persists until the entire goal is achieved and verified. Use for long-running tasks, overnight test-suite fixes, or full end-to-end completion.",
+    "keywords": ["goal", "overnight", "end-to-end", "complete", "thorough", "autonomous", "until", "passes"],
+    "source": "custom"
+  },
+  {
+    "id": "browser",
+    "command": "/browser",
+    "name": "Browser",
+    "description": "Inspect, click, test, or verify live web pages and web apps in a real browser. Use for UI QA, localhost verification, scraping interactive sites, or E2E flows.",
+    "keywords": ["browser", "web", "ui", "page", "site", "click", "scrape", "e2e", "localhost", "playwright"],
+    "source": "custom"
+  },
+  {
+    "id": "schedule",
+    "command": "/schedule",
+    "name": "Schedule",
+    "description": "Set up a recurring cron automation or one-time background timer. Use when the user asks to run checks or summaries periodically or at a scheduled time.",
+    "keywords": ["schedule", "cron", "recurring", "daily", "timer", "automate", "every", "periodic"],
+    "source": "custom"
+  },
+  {
+    "id": "learn",
+    "command": "/learn",
+    "name": "Learn",
+    "description": "Persist a discovered setup, fix, or workflow preference as a reusable project rule or skill. Use after solving a tricky setup or when capturing conventions for future sessions.",
+    "keywords": ["learn", "remember", "persist", "rule", "future", "convention", "document"],
+    "source": "custom"
+  }
+]

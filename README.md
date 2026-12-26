@@ -1,0 +1,239 @@
+<div align="center">
+
+<img src="docs/images/hero-banner.jpg" alt="Prompt Enhancer — Local-First Prompt Intelligence & Skill Injection" width="100%" />
+
+# Prompt Enhancer
+
+**Turn rough ideas into sharp, production-ready prompts—anywhere on Windows or in your browser—with automatic, selective Agent Skill injection.**
+
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-16.3-000000?logo=next.js&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?logo=typescript&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-green)
+
+[Features & Benefits](#benefits-why-use-prompt-enhancer) • [Screenshots](#screenshots--workflow) • [Quick Start](#quick-start-zero-struggle-setup) • [Setup for AI Assistants](#for-ai-assistants-one-shot-setup) • [Architecture](ARCHITECTURE.md) • [PRD](PRD.md)
+
+</div>
+
+---
+
+## What Is Prompt Enhancer?
+
+Most people type short, underspecified requests into AI tools (like *"build a REST API"* or *"fix this UI"*) and get generic, incomplete answers back. Stopping to look up prompt templates or remember which slash command (`/plan`, `/multiagent`, `/browser`) fits breaks focus.
+
+**Prompt Enhancer** runs locally on your machine as two connected experiences backed by one intelligence engine:
+1. **System-Wide Floating Desktop Widget (`Ctrl + Shift + E`):** Highlight text in any editor, terminal, or browser, press `Ctrl + Shift + E`, and it enhances and pastes the improved prompt right back in place.
+2. **Local Web Workbench (`http://localhost:3005`):** Inspect word-by-word prompt diffs, domain/clarity metrics, 1-click dynamic clarifying chips, and searchable skill pills.
+
+---
+
+## Benefits: Why Use Prompt Enhancer?
+
+| Benefit | How It Helps You |
+|---|---|
+| **Zero Context Switching** | Enhance prompts directly inside VS Code, Cursor, browsers, terminals, or chat apps using `Ctrl + Shift + E`. |
+| **Smart Skill & Slash-Command Injection** | Auto-discovers `SKILL.md` files from `~/.gemini` + [`skills.json`](skills.json) using local **BM25 + FastEmbed CPU hybrid search** and injects **0, 1, or up to 3 bare slash commands** (`/plan`, `/multiagent`, `/browser`) **only when required**. |
+| **3 Purpose-Built Postures** | Switch between **Architect** (technical rigor & contracts), **Razor** (ultra-concise, low-token), and **Maverick** (creative voice, zero AI clichés). |
+| **Prompt Surgery & Transparency** | See exactly what changed (`+injected` / `-pruned`), clarity score, reasoning demand, and engineering rationale in the Web UI. |
+| **Zero-Hallucination Guardrails** | Wraps raw input in `<user_input>` XML boundaries against prompt injection, strips conversational fluff (*"Here is your prompt:"*), and strips any `/command` not in `SkillRegistry`. |
+| **Multi-Provider Resilience** | Primary **Google Gemini** (`gemini-3.5-flash-lite`) with automatic cascade to **FreeLLMAPI**, **OpenAI**, **Anthropic**, **Ollama**, and a deterministic offline fallback. |
+| **100% Local & Private** | Runs on `127.0.0.1` (`:8000` and `:3005`). Your API keys live only in local `.env.local` files (ignored by `.gitignore`). |
+
+---
+
+## Screenshots & Workflow
+
+### 1. Desktop Floating Widget (`Ctrl + Shift + E`)
+
+<img src="docs/images/widget-workflow.jpg" alt="Desktop Widget 3-Step Workflow" width="100%" />
+
+- **Highlight & Press `Ctrl + Shift + E`**: Automatically copies selection, enhances via FastAPI (`:8000`), and pastes the result back.
+- **Click Floating Pill**: Enhances whatever is already on your clipboard.
+- **Right-Click Floating Pill**: Switch posture (**Blue = Architect**, **Amber = Razor**, **Purple = Maverick**) or exit cleanly.
+
+### 2. Web Workbench (`http://localhost:3005`)
+
+| Enhanced Result & Skill Pills | Prompt Surgery (Word-Level Diff) |
+| :---: | :---: |
+| <img src="docs/images/web-ui-result.png" alt="Web UI Enhanced Result" width="100%" /> | <img src="docs/images/web-ui-diff.png" alt="Web UI Diff View" width="100%" /> |
+
+<details>
+<summary><strong>Click to view Intent &amp; Metrics Inspector screenshot</strong></summary>
+
+<img src="docs/images/web-ui-metrics.png" alt="Web UI Intent and Metrics" width="100%" />
+
+</details>
+
+---
+
+## Tech Stack
+
+### Python Engine & Desktop Widget (Root)
+- **API Server**: FastAPI + Uvicorn (`server.py`, port `8000`)
+- **Schemas & Structured Output**: Pydantic v2 (`engine/models.py`) + Instructor (`engine/provider.py`)
+- **Hybrid Skill Retrieval**: `rank_bm25` (`BM25Okapi`) + `fastembed` (`BAAI/bge-small-en-v1.5` on ONNX Runtime CPU) merged via Reciprocal Rank Fusion (`engine/skills.py`)
+- **Guardrails**: XML input boundary isolation, anti-chatter stream filter, and leading slash-command validation (`engine/guardrails.py`)
+- **AI Providers**: `google-genai` (`gemini-3.5-flash-lite` default), `openai` SDK (OpenAI / FreeLLMAPI / Ollama), optional `anthropic`
+- **Desktop Widget**: Tkinter, `pyperclip`, `pyautogui`, `keyboard`, `requests` (`widget.py`)
+- **Testing**: `pytest`, `deepeval` (`evals/`)
+
+### Next.js Web Dashboard (`prompt_local/`)
+- **Framework**: Next.js `16.3.4` (App Router), React `19.2.8`, TypeScript (strict)
+- **Styling & Icons**: Tailwind CSS v4 (`@tailwindcss/postcss`), `lucide-react`
+- **Streaming Fallback Route**: Vercel AI SDK (`ai` + `@ai-sdk/google`) in [`prompt_local/src/app/api/enhance/route.ts`](prompt_local/src/app/api/enhance/route.ts)
+- **Diffing & Testing**: `diff` (`WordDiffViewer.tsx`), Vitest (`npm test`)
+
+---
+
+## Quick Start (Zero-Struggle Setup)
+
+### Prerequisites
+- **Windows 10 / 11** *(for `widget.py` global hotkey and `.bat` scripts; FastAPI + Next.js also run on macOS/Linux)*
+- **Python 3.11+** ([python.org](https://www.python.org/downloads/)) — make sure `py` / `python` is in PATH
+- **Node.js 20+** ([nodejs.org](https://nodejs.org/))
+- **A Gemini API Key** (free tier works): get one at [Google AI Studio](https://aistudio.google.com/apikey) *(or configure OpenAI / Anthropic / local Ollama)*
+
+### Step 1: Install Dependencies
+Open PowerShell or Command Prompt inside the project root:
+
+```powershell
+# 1. Install Python packages (FastAPI, Instructor, Gemini SDK, BM25, FastEmbed, Widget)
+py -m pip install -r requirements.txt
+
+# 2. Install Web UI packages
+cd prompt_local
+npm install
+cd ..
+```
+
+> **Note on FastEmbed:** On the first skill-matching query, `fastembed` downloads the lightweight `BAAI/bge-small-en-v1.5` ONNX model for CPU semantic matching. If you are offline or want BM25-only mode, set `FASTEMBED_DISABLED=1` in `.env.local`.
+
+### Step 2: Configure Environment Variables
+Copy the example env files to `.env.local`:
+
+```powershell
+copy .env.example .env.local
+copy prompt_local\.env.example prompt_local\.env.local
+```
+
+Open **both** `.env.local` and `prompt_local/.env.local` and paste your API key:
+
+```ini
+API_PORT=8000
+WEB_PORT=3005
+DEFAULT_PROVIDER=gemini
+
+GEMINI_API_KEY=your_gemini_api_key_here
+ENHANCER_TEMPERATURE=0.4
+```
+
+*(Never commit `.env.local`—it is automatically ignored by [`.gitignore`](.gitignore).)*
+
+### Step 3: Run the App
+
+**One-Click on Windows:**
+- Double-click **`START ENHANCER.bat`** (or run `START ENHANCER.bat` from terminal).
+  - Starts **FastAPI Engine** at `http://127.0.0.1:8000`
+  - Starts **Next.js Web UI** at `http://localhost:3005`
+  - Launches **Floating Desktop Widget** (`Ctrl + Shift + E`)
+- Double-click **`STOP ENHANCER.bat`** to shut down all Prompt Enhancer processes cleanly.
+
+**Manual Startup (Any OS):**
+```powershell
+# Terminal 1 — FastAPI Engine
+py -m uvicorn server:app --host 127.0.0.1 --port 8000
+
+# Terminal 2 — Next.js Web UI
+cd prompt_local
+npm run dev
+
+# Terminal 3 — Desktop Widget (Windows)
+py widget.py
+```
+
+---
+
+## For AI Assistants (One-Shot Setup)
+
+If a user gives you this repository link and asks you to set it up or run it, read [`llms.txt`](llms.txt) for the full machine-readable manifest. Quick summary:
+1. Run `py -m pip install -r requirements.txt` and `cd prompt_local && npm install`.
+2. Create `.env.local` and `prompt_local/.env.local` from `.env.example` / `prompt_local/.env.example` and ask the user for `GEMINI_API_KEY`.
+3. Start services (`START ENHANCER.bat` on Windows, or `uvicorn` + `npm run dev` on macOS/Linux).
+4. Verify `GET http://127.0.0.1:8000/api/health` returns `200 OK` and `http://localhost:3005` returns `200 OK`.
+5. Run verification tests: `py -m pytest evals/test_skills.py -v`, `py widget_test.py`, and `cd prompt_local && npm run lint && npm test`.
+
+---
+
+## Project Structure
+
+```text
+prompt enhancer/
+├── server.py                  # FastAPI server (:8000): /health, /api/health, /v1/models, /api/skills, /api/enhance
+├── widget.py                  # Always-on-top Tkinter floating pill & Ctrl+Shift+E hotkey automation
+├── widget_test.py             # Unit tests for widget clipboard backup/restore & hotkey logic
+├── skills.json                # Configurable core slash commands & trigger descriptions
+├── engine/
+│   ├── models.py              # Pydantic contracts (EnhanceRequest, SurgeryResponse, DynamicChip, IntentDiagnosis)
+│   ├── provider.py            # Multi-provider cascade (Gemini, FreeLLMAPI, OpenAI, Anthropic, Ollama) + offline fallback
+│   ├── skills.py              # SkillRegistry: ~/.gemini discovery + rank_bm25 & fastembed RRF hybrid matching
+│   └── guardrails.py          # XML boundary tags, anti-chatter filter, & slash-command validator
+├── evals/
+│   ├── test_skills.py         # Tests for SkillRegistry, multi-skill selectivity, guardrails, & API endpoints
+│   └── test_benchmarks.py     # 15 golden benchmark scenarios across 5 domains & 3 postures
+├── prompt_local/              # Next.js 16 + React 19 + Tailwind v4 Web Workbench (:3005)
+│   ├── postcss.config.mjs     # Tailwind v4 PostCSS plugin configuration
+│   └── src/                   # Components (SkillChipsBar, WordDiffViewer, MetricsCard), hooks, & /api/enhance fallback
+├── docs/images/               # Repository hero banner, widget workflow diagram, and Web UI screenshots
+├── START ENHANCER.bat         # One-click Windows launcher
+├── STOP ENHANCER.bat          # One-click Windows shutdown script
+├── llms.txt                   # AI-assistant setup & reference manifest
+├── PRD.md                     # Product Requirements Document & I/O contracts
+├── ARCHITECTURE.md            # System architecture diagram & module map
+├── AGENTS.md                  # Engineering & living-documentation sync rules
+├── CONTRIBUTING.md            # Fork / PR workflow & test requirements
+└── LICENSE                    # MIT License (Copyright (c) 2026 Atharva Agarwal)
+```
+
+---
+
+## Verification & Testing
+
+```powershell
+# 1. Python hybrid skill retrieval, guardrails & FastAPI endpoint tests
+py -m pytest evals/test_skills.py -v
+
+# 2. Desktop widget clipboard & hotkey unit tests
+py widget_test.py
+
+# 3. Next.js TypeScript check & Vitest suite
+cd prompt_local
+npm run lint
+npm test
+```
+
+---
+
+## Troubleshooting
+
+- **Widget pastes a generic template instead of smart AI output:** Check that `GEMINI_API_KEY` is set in `.env.local` and restart via `STOP ENHANCER.bat` → `START ENHANCER.bat`. Visit `http://127.0.0.1:8000/api/health` and confirm `"gemini"` appears in `"providers"`.
+- **`Ctrl + Shift + E` doesn't copy text in an Admin window:** Run `START ENHANCER.bat` with matching privileges if you are highlighting text inside an elevated (Administrator) window.
+- **No `~/.gemini` skills found:** Totally fine—`SkillRegistry` still loads all core slash commands from [`skills.json`](skills.json) automatically.
+- **Widget logs:** Check `%LOCALAPPDATA%\PromptEnhancer\widget.log` for runtime diagnostics.
+
+---
+
+## Current Known Limitations (Honest Status)
+
+1. **`1.5s` timeout on OpenAI-compatible providers:** `engine/provider.py` sets `timeout=1.5` for `freellmapi`, `openai`, and `ollama`, which is tight for slower models.
+2. **Offline provider reporting quirk:** `enhance_fast_sync` in `engine/provider.py` checks `self.gemini_key or self.freellm_url` instead of tracking whether the offline fallback actually ran.
+3. **Dual system prompts:** `server.py` / `engine/provider.py` and `prompt_local/src/app/api/enhance/route.ts` maintain separate system prompts.
+4. **Optional `anthropic` package:** `anthropic` is imported dynamically in `engine/provider.py` if `ANTHROPIC_API_KEY` is set, without being pinned in `requirements.txt`.
+5. **DeepEval placeholder:** `evals/test_benchmarks.py` constructs `LLMTestCase` objects without running a DeepEval scoring metric yet.
+
+---
+
+## Contributing & License
+
+- **Contributing:** Fork the repository, create a feature branch, pass all verification checks, and open a Pull Request. All merges into `main` require review and approval by the maintainer. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- **License:** Released under the **MIT License** — Copyright (c) 2026 **Atharva Agarwal**. See [`LICENSE`](LICENSE).

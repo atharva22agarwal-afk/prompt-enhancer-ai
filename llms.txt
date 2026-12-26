@@ -1,0 +1,59 @@
+# Prompt Enhancer — AI Agent Setup & Reference Manifest
+
+> Purpose: Give any AI coding assistant (Claude, ChatGPT, Antigravity, Cursor, Codex) everything needed to install, configure, run, and verify this repository for a user without guessing.
+
+## 1. Repository Summary
+Prompt Enhancer is a local-first Windows desktop + web prompt engineering tool:
+- **FastAPI Intelligence Engine** (`server.py`, port `8000`): Exposes `/health`, `/api/health`, `/v1/models`, `/api/skills`, and `/api/enhance` (`fast` sync/stream + `surgery` structured JSON via `instructor`).
+- **Hybrid Skill Registry** (`engine/skills.py`, `skills.json`): Auto-discovers `SKILL.md` skills from `~/.gemini` + `skills.json`, ranks them with `rank_bm25` + `fastembed` (`BAAI/bge-small-en-v1.5`) via Reciprocal Rank Fusion, and injects 0, 1, or up to 3 bare slash commands (e.g. `/plan /multiagent`) only when required.
+- **Guardrails** (`engine/guardrails.py`): XML `<user_input>` prompt-injection boundary, anti-chatter stripping, and leading slash-command validation against `SkillRegistry`.
+- **Floating Desktop Widget** (`widget.py`): Tkinter always-on-top circle with global `Ctrl+Shift+E` hotkey to copy highlighted text, call `http://127.0.0.1:8000/api/enhance`, and paste the enhanced prompt back.
+- **Next.js Web Workbench** (`prompt_local/`, port `3005`): Next.js 16 + React 19 + Tailwind CSS v4 UI with posture selector, searchable skill pills, dynamic clarifying chips, word-level diff viewer, intent/clarity metrics, and streaming `/api/enhance` fallback.
+
+## 2. Prerequisites
+- OS: Windows 10/11 (required for `widget.py` global hotkey and `.bat` scripts; FastAPI + Next.js also run cross-platform).
+- Python: `3.11+` (tested on `3.14.3`)
+- Node.js: `20+` and `npm`
+- At least one AI provider credential (recommended: `GEMINI_API_KEY` from Google AI Studio; optional: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, local `Ollama` on `:11434`, or `FreeLLMAPI` on `:3001`). Without any live provider, the engine still runs using its deterministic offline fallback.
+
+## 3. Exact Setup Steps for an AI Assistant
+```powershell
+# 1. Install Python dependencies
+py -m pip install -r requirements.txt
+
+# 2. Install Web UI dependencies
+cd prompt_local
+npm install
+cd ..
+
+# 3. Create environment files (ask user for their GEMINI_API_KEY)
+copy .env.example .env.local
+copy prompt_local\.env.example prompt_local\.env.local
+```
+Populate `GEMINI_API_KEY=...` in both `.env.local` and `prompt_local/.env.local`.
+
+## 4. Start, Stop & Verify Commands
+- **Start all services (Windows):** `START ENHANCER.bat`
+- **Stop all services (Windows):** `STOP ENHANCER.bat`
+- **Manual backend start (cross-platform):** `py -m uvicorn server:app --host 127.0.0.1 --port 8000`
+- **Manual web UI start (cross-platform):** `cd prompt_local && npm run dev`
+- **Health check:** `GET http://127.0.0.1:8000/api/health` -> expects `200 OK` with `providers` and `skills_count`.
+- **Automated tests:**
+  - `py -m pytest evals/test_skills.py -v`
+  - `py widget_test.py`
+  - `cd prompt_local && npm run lint && npm test`
+
+## 5. Key Environment Variables (`.env.local`)
+- `API_PORT=8000`
+- `WEB_PORT=3005`
+- `DEFAULT_PROVIDER=gemini` (`gemini | openai | anthropic | ollama | freellmapi`)
+- `GEMINI_API_KEY=` (required for Gemini)
+- `GEMINI_MODEL=gemini-3.5-flash-lite` (optional override)
+- `OPENAI_API_KEY=` (optional)
+- `ANTHROPIC_API_KEY=` (optional)
+- `OLLAMA_BASE_URL=http://127.0.0.1:11434/v1` (optional)
+- `FREELLMAPI_URL=http://127.0.0.1:3001/v1/chat/completions` (optional)
+- `FREELLMAPI_KEY=` (optional)
+- `ENHANCER_TEMPERATURE=0.4`
+- `FASTEMBED_DISABLED=0` (`1` disables ONNX model download and uses BM25-only)
+- `NEXT_PUBLIC_API_PORT=8000` (in `prompt_local/.env.local`)

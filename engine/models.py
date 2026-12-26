@@ -1,16 +1,47 @@
+import re
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field
+
+from pydantic import BaseModel, Field, field_validator
 
 PostureType = Literal["architect", "razor", "maverick"]
 EnhanceMode = Literal["fast", "surgery"]
 
+SKILL_ID_RE = re.compile(r"^/?[a-z0-9][a-z0-9_-]{0,63}$")
+MAX_SELECTED_SKILLS = 3
+
 
 class EnhanceRequest(BaseModel):
-    prompt: str = Field(..., description="The raw prompt to enhance")
+    prompt: str = Field(
+        ...,
+        min_length=1,
+        max_length=16000,
+        description="The raw prompt to enhance",
+    )
     posture: PostureType = Field(default="architect", description="Enhancement posture style")
     mode: EnhanceMode = Field(default="fast", description="fast for streaming/text or surgery for structured Pydantic analysis")
     stream: bool = Field(default=False, description="Whether to stream the output")
-    selected_skills: List[str] = Field(default_factory=list, description="Explicitly selected skill slash commands to inject, e.g. ['/plan', '/multiagent']")
+    selected_skills: List[str] = Field(
+        default_factory=list,
+        max_length=MAX_SELECTED_SKILLS,
+        description="Explicitly selected skill slash commands to inject, e.g. ['/plan', '/multiagent']",
+    )
+
+    @field_validator("selected_skills")
+    @classmethod
+    def normalize_selected_skills(cls, values: List[str]) -> List[str]:
+        """Deduplicate, normalize leading '/', and reject malformed skill IDs."""
+        seen: set[str] = set()
+        normalized: List[str] = []
+        for raw in values:
+            value = (raw or "").strip()
+            if not SKILL_ID_RE.match(value):
+                raise ValueError(f"Invalid skill ID: {raw!r}")
+            command = value if value.startswith("/") else f"/{value}"
+            key = command.lower()
+            if key not in seen:
+                seen.add(key)
+                normalized.append(command)
+        return normalized
 
 
 class DynamicChip(BaseModel):
@@ -21,7 +52,11 @@ class DynamicChip(BaseModel):
 class IntentDiagnosis(BaseModel):
     domain: str = Field(description="Detected domain, e.g. Technical/Systems, Narrative, Business, Analytical")
     reasoning_demand: str = Field(description="Factual, Multi-step, Analytical, or Generative")
-    clarity_score: float = Field(description="0.0 to 1.0 assessment of original prompt completeness")
+    clarity_score: float = Field(
+        ge=0.0,
+        le=1.0,
+        description="0.0 to 1.0 assessment of original prompt completeness",
+    )
 
 
 class SurgeryResponse(BaseModel):

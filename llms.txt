@@ -6,7 +6,7 @@
 Prompt Enhancer is a local-first Windows desktop + web prompt engineering tool:
 - **FastAPI Intelligence Engine** (`server.py`, port `8000`): Exposes `/health`, `/api/health`, `/v1/models`, `/api/skills`, and `/api/enhance` (`fast` sync/stream + `surgery` structured JSON via `instructor`).
 - **Hybrid Skill Registry** (`engine/skills.py`, `skills.json`): Auto-discovers `SKILL.md` skills from `~/.gemini` + `skills.json`, ranks them with `rank_bm25` + `fastembed` (`BAAI/bge-small-en-v1.5`) via Reciprocal Rank Fusion, and injects 0, 1, or up to 3 bare slash commands (e.g. `/plan /multiagent`) only when required.
-- **Guardrails** (`engine/guardrails.py`): nonce-delimited `<pe_…>` prompt-injection boundaries, anti-chatter stripping, and leading slash-command validation against `SkillRegistry`.
+- **Guardrails** (`engine/guardrails.py`): nonce-delimited `<pe_…>` prompt-injection boundaries, anti-chatter stripping, and leading slash-command validation against `SkillRegistry`. Selected skills are validated/deduplicated and filtered against known commands; unknown IDs return HTTP 422.
 - **Floating Desktop Widget** (`widget.py`): Tkinter always-on-top circle with global `Ctrl+Shift+E` hotkey to copy highlighted text, call `http://127.0.0.1:8000/api/enhance`, and paste the enhanced prompt back.
 - **Next.js Web Workbench** (`prompt_local/`, port `3005`): Next.js 16 + React 19 + Tailwind CSS v4 UI with posture selector, searchable skill pills, dynamic clarifying chips, word-level diff viewer, intent/clarity metrics, and streaming `/api/enhance` fallback.
 

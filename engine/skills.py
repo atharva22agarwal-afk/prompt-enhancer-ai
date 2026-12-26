@@ -17,6 +17,7 @@ STOPWORDS: Set[str] = {
 DEFAULT_EMBED_MODEL = os.environ.get("FASTEMBED_MODEL", "BAAI/bge-small-en-v1.5")
 SEMANTIC_MIN_SCORE = 0.42
 RRF_K = 60
+MAX_SKILL_FILE_BYTES = 64 * 1024
 
 _EMBED_MODEL_CACHE: Optional[Any] = None
 _EMBED_MODEL_FAILED = False
@@ -60,15 +61,25 @@ class SkillInfo(BaseModel):
     source: str = Field(default="gemini", description="Origin: custom, user, builtin, or plugin")
 
 
+def _sanitize_skill_text(value: str, limit: int) -> str:
+    """Removes control characters and neutralizes XML-like brackets before prompt use."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", value or "")
+    cleaned = cleaned.replace("<", "&lt;").replace(">", "&gt;")
+    return " ".join(cleaned.split())[:limit]
+
+
 def _parse_skill_markdown(skill_file: Path, source: str) -> Optional[SkillInfo]:
     """Extracts SkillInfo from a SKILL.md file's YAML frontmatter or first heading."""
     try:
-        content = skill_file.read_text(encoding="utf-8", errors="ignore")
+        resolved = skill_file.resolve(strict=True)
+        if resolved.is_symlink() or resolved.stat().st_size > MAX_SKILL_FILE_BYTES:
+            return None
+        content = resolved.read_text(encoding="utf-8", errors="ignore")
     except OSError as exc:
         logger.debug(f"Could not read skill file {skill_file}: {exc}")
         return None
 
-    folder_id = skill_file.parent.name
+    folder_id = resolved.parent.name
     if folder_id in EXCLUDED_SKILL_DIRS:
         return None
 
@@ -99,14 +110,15 @@ def _parse_skill_markdown(skill_file: Path, source: str) -> Optional[SkillInfo]:
         description = f"Apply {name} skill guidelines."
 
     slug = re.sub(r"[^a-z0-9_-]+", "-", folder_id.lower()).strip("-") or "skill"
-    keywords = _tokenize(f"{slug} {name} {description}")[:24]
+    safe_name = _sanitize_skill_text(name, 120)
+    safe_description = _sanitize_skill_text(description, 500)
 
     return SkillInfo(
         id=slug,
         command=f"/{slug}",
-        name=name,
-        description=description[:500],
-        keywords=list(dict.fromkeys(keywords)),
+        name=safe_name,
+        description=safe_description,
+        keywords=list(dict.fromkeys(_tokenize(f"{slug} {safe_name} {safe_description}")[:24])),
         source=source,
     )
 
@@ -147,10 +159,21 @@ def _discover_gemini_skills(gemini_root: Path) -> List[SkillInfo]:
     for root_dir, source in search_roots:
         if not root_dir.exists():
             continue
+        root_resolved = root_dir.resolve(strict=True)
         for skill_md in root_dir.rglob("SKILL.md"):
             if any(part in EXCLUDED_SKILL_DIRS for part in skill_md.parts):
                 continue
-            info = _parse_skill_markdown(skill_md, source=source)
+            if skill_md.is_symlink():
+                continue
+            try:
+                resolved = skill_md.resolve(strict=True)
+                if root_resolved not in resolved.parents and resolved != root_resolved:
+                    continue
+                if resolved.stat().st_size > MAX_SKILL_FILE_BYTES:
+                    continue
+            except OSError:
+                continue
+            info = _parse_skill_markdown(resolved, source=source)
             if info:
                 discovered.append(info)
 
@@ -244,6 +267,22 @@ class SkillRegistry:
     def valid_commands(self) -> Set[str]:
         """Returns the canonical set of valid slash commands (lowercase)."""
         return {s.command.lower() for s in self._skills}
+
+    def resolve_selected_commands(
+        self,
+        selected_commands: Optional[List[str]],
+    ) -> List[str]:
+        """Filters user-selected skills to known commands/IDs and canonicalizes them."""
+        valid = {s.command.lower() for s in self._skills} | {s.id.lower() for s in self._skills}
+        resolved: List[str] = []
+        for raw in selected_commands or []:
+            value = (raw or "").strip()
+            if not value or value.lower() not in valid:
+                continue
+            command = value if value.startswith("/") else f"/{value}"
+            if command.lower() not in {c.lower() for c in resolved}:
+                resolved.append(command)
+        return resolved
 
     def _hybrid_rank(
         self,
@@ -394,8 +433,9 @@ class SkillRegistry:
         max_skills: int = 12,
     ) -> str:
         """Builds a compact system prompt section describing relevant skills."""
-        candidates = self.select_relevant(prompt, selected_commands=selected_commands, max_skills=max_skills)
-        if not candidates and not selected_commands:
+        requested = self.resolve_selected_commands(selected_commands)
+        candidates = self.select_relevant(prompt, selected_commands=requested, max_skills=max_skills)
+        if not candidates and not requested:
             return ""
 
         lines = [
@@ -405,8 +445,8 @@ class SkillRegistry:
             "- **1 skill**: If one skill cleanly covers the task, place that single bare slash command on the first line (e.g. `/plan`).",
             "- **Multiple skills (2–3 max)**: ONLY when the task genuinely spans multiple distinct workflows (for example: planning + parallel agents `/plan /multiagent`, or UI design + live browser verification `/frontend-design /browser`). Place them space-separated on the very first line, NEVER wrapped in parentheses, and NEVER stack redundant/synonymous skills for the same capability.",
         ]
-        if selected_commands:
-            joined = " ".join(c if c.startswith("/") else f"/{c}" for c in selected_commands)
+        if requested:
+            joined = " ".join(requested)
             lines.append(f"MANDATORY USER-SELECTED SKILLS (must appear at the very start without parentheses): {joined}")
 
         for skill in candidates:

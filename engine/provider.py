@@ -306,12 +306,14 @@ class LLMProviderAdapter:
         selected_skills: Optional[List[str]] = None,
     ) -> Tuple[str, str]:
         """Synchronous enhancement for widget or non-streaming callers."""
-        gen, provider, _ = self.enhance_fast_stream_with_meta(
+        gen, provider, degraded = self.enhance_fast_stream_with_meta(
             prompt, posture, selected_skills=selected_skills
         )
-        text = "".join(gen).replace(STREAM_ERROR_SUFFIX, "").strip()
+        raw_text = "".join(gen)
+        degraded = degraded or STREAM_ERROR_SUFFIX in raw_text
+        text = raw_text.replace(STREAM_ERROR_SUFFIX, "").strip()
         full_text, _ = validate_leading_skills(text, skill_registry.valid_commands())
-        return full_text, provider
+        return full_text, provider, degraded
 
     # ─── Surgery Mode (Instructor Structured Analysis) ───────────────
 
@@ -365,7 +367,7 @@ class LLMProviderAdapter:
                             {"role": "user", "content": wrapped},
                         ],
                     )
-                    return self._finalize_surgery_response(resp, self.gemini_model, posture)
+                    return self._finalize_surgery_response(resp, "gemini", posture)
                 except Exception as exc:
                     logger.warning(f"Instructor Gemini failed: {exc}, cascading to next provider")
 
@@ -441,9 +443,14 @@ class LLMProviderAdapter:
         selected_skills: Optional[List[str]] = None,
     ) -> str:
         prompt_clean = prompt.strip()
-        matched = skill_registry.auto_match_skills(prompt_clean, selected_commands=selected_skills, max_auto=3)
+        selected_commands = skill_registry.resolve_selected_commands(selected_skills)
+        matched = skill_registry.auto_match_skills(
+            prompt_clean,
+            selected_commands=selected_commands,
+            max_auto=3,
+        )
         skill_commands = [s.command for s in matched]
-        for s in (selected_skills or []):
+        for s in selected_commands:
             if s not in skill_commands:
                 skill_commands.append(s)
         # Total skill cap (explicit + auto), deterministic order.

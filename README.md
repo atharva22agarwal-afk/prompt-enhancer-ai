@@ -79,7 +79,7 @@ Most people type short, underspecified requests into AI tools (like *"build a RE
 - **Testing**: `pytest` (offline by default); DeepEval is an optional `[evals]` extra for live golden runs
 
 ### Next.js Web Dashboard (`prompt_local/`)
-- **Framework**: Next.js `16.3.4` (App Router), React `19.2.8`, TypeScript (strict)
+- **Framework**: Next.js `16.5.3` (App Router), React `19.2.8`, TypeScript (strict)
 - **Styling & Icons**: Tailwind CSS v4 (`@tailwindcss/postcss`), `lucide-react`
 - **Streaming Route**: Next.js BFF proxy (`prompt_local/src/app/api/enhance/route.ts` → `engine/provider.py`) with JSON/stream passthrough; the AI SDK was removed so there is one LLM implementation
 - **Diffing & Testing**: `diff` (`WordDiffViewer.tsx`), Vitest (`npm test`)
@@ -95,6 +95,15 @@ This branch fixes the issues found in the audit and closes the operational looph
 - **Widget**: transactional clipboard restore (backup → clear → copy → restore), a threading lock, a 4 px drag threshold, and lazy runtime/PID/logging setup.
 - **Web**: single BFF proxy path with relative API calls, a stream-interruption sentinel surfaced by the hook, and `next typegen && tsc --noEmit` inside `npm run lint`.
 - **Packaging & tests**: `pyproject.toml` (wheel includes `engine/` and `skills.json`, DeepEval only in the optional `[evals]` extra), `requirements.txt` without the `deepeval`/`click` conflict, `pytest.ini` that marks live-provider tests and skips them by default, and a GitHub Actions matrix on Ubuntu/Windows plus a Web build job.
+
+### Security hardening (v3)
+
+- `selected_skills` is validated as 1–3 normalized slash-command IDs, deduplicated, and filtered against `SkillRegistry`; unknown or malformed IDs return `422`. Prompt length is bounded in Pydantic and the API returns `413` over 4,000 characters (and `64 KB` at the HTTP layer).
+- `SKILL.md` discovery skips symlinks/outside-root files, enforces a 64 KB per-file cap, and strips control characters/neutralizes brackets in names and descriptions.
+- The BFF enforces loopback/IPv6 hosts, allowed origins and `Sec-Fetch-Site`, JSON content type (`415`), a 16 KB body cap (`413`), an upstream 40s timeout, `Cache-Control: no-store`, bounded per-client rate limiting, and allowlisted `/api/skills` query params.
+- FastAPI adds request-body limiting, security headers, `x-request-id`, `X-Accel-Buffering: no` on streams, a safe 500 envelope, and non-ASCII-safe bearer comparison. Non-streaming responses include `degraded`.
+- Next.js 16.5.3 and sharp 0.35.6 are upgraded; production `npm audit` is clean. Next headers include CSP, Permissions-Policy, COOP/CORP, and HSTS only when `ENABLE_HSTS=true`. Dev/start bind loopback.
+- CI uses pinned Action SHAs, Python 3.11–3.14, `ruff` syntax/undefined gates, `npm audit --omit=dev`, and an explicit tracked pip-audit exception for the unfixed Pillow 13.0.0 advisory.
 
 ---
 

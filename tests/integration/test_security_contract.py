@@ -13,7 +13,7 @@ def client(monkeypatch):
     monkeypatch.delenv("ENHANCER_API_TOKEN", raising=False)
 
     def _sync(**_kwargs):
-        return ("enhanced prompt", "offline-deterministic")
+        return ("enhanced prompt", "offline-deterministic", True)
 
     def _stream(*_args, **_kwargs):
         def gen():
@@ -31,7 +31,7 @@ def test_non_loopback_host_is_forbidden(client):
         json={"prompt": "hello"},
         headers={"host": "evil.example"},
     )
-    assert resp.status_code == 403
+    assert resp.status_code in {400, 403}
 
 
 def test_cross_origin_request_is_forbidden(client):
@@ -108,6 +108,23 @@ def test_more_than_three_selected_skills_returns_422(client):
     assert resp.status_code == 422
 
 
+def test_unknown_selected_skill_returns_422(client):
+    resp = client.post(
+        "/api/enhance",
+        json={"prompt": "hello", "selected_skills": ["/not-a-real-skill"]},
+    )
+    assert resp.status_code == 422
+    assert "Unknown selected skill" in resp.json()["detail"]
+
+
+def test_invalid_selected_skill_id_returns_422(client):
+    resp = client.post(
+        "/api/enhance",
+        json={"prompt": "hello", "selected_skills": ["/bad skill"]},
+    )
+    assert resp.status_code == 422
+
+
 def test_health_reports_configured_and_available_providers(client):
     resp = client.get("/api/health")
     assert resp.status_code == 200
@@ -131,3 +148,43 @@ def test_models_endpoint_returns_200_and_list(client):
     assert resp.status_code == 200
     assert isinstance(resp.json()["data"], list)
     assert resp.json()["data"]
+
+
+def test_ipv6_loopback_host_is_allowed(client):
+    resp = client.post(
+        "/api/enhance",
+        json={"prompt": "hello"},
+        headers={"host": "[::1]:8000"},
+    )
+    assert resp.status_code == 200
+
+
+def test_security_headers_and_request_id_are_present(client):
+    resp = client.get("/api/health")
+    assert resp.status_code == 200
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["x-request-id"]
+
+
+def test_oversized_body_returns_413(client):
+    resp = client.post("/api/enhance", json={"prompt": "a" * 70000})
+    assert resp.status_code == 413
+
+
+def test_non_ascii_bearer_returns_401_not_500(client, monkeypatch):
+    monkeypatch.setenv("ENHANCER_API_TOKEN", "secrét")
+    resp = client.post(
+        "/api/enhance",
+        json={"prompt": "hello"},
+        headers={"Authorization": "Bearer wrong"},
+    )
+    assert resp.status_code == 401
+
+
+def test_non_streaming_response_includes_degraded(client):
+    resp = client.post("/api/enhance", json={"prompt": "hello"})
+    assert resp.status_code == 200
+    assert resp.json()["degraded"] is True

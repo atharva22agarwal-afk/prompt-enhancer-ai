@@ -1,6 +1,7 @@
 import os
 import logging
 import socket
+import uuid
 from typing import Union, Dict, Any
 from urllib.parse import urlparse
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -39,6 +40,37 @@ app.add_middleware(
     expose_headers=["x-posture", "x-provider", "x-degraded", "x-request-id"],
 )
 
+MAX_REQUEST_BYTES = 64 * 1024
+
+
+@app.middleware("http")
+async def security_headers_and_body_limit(request: Request, call_next):
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        declared = request.headers.get("content-length")
+        if declared:
+            try:
+                if int(declared) > MAX_REQUEST_BYTES:
+                    return JSONResponse({"detail": "Request too large"}, status_code=413)
+            except ValueError:
+                pass
+        body = await request.body()
+        if len(body) > MAX_REQUEST_BYTES:
+            return JSONResponse({"detail": "Request too large"}, status_code=413)
+        request._body = body
+
+    request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Request-ID"] = request_id
+    if request.url.path == "/api/enhance" and "text/event-stream" in response.headers.get("content-type", ""):
+        response.headers["X-Accel-Buffering"] = "no"
+    return response
+
+
 API_PORT = int(os.environ.get("API_PORT", 8000))
 
 
@@ -73,8 +105,8 @@ def _provider_status() -> Dict[str, object]:
     }
 
 
-@app.get("/health")
-@app.get("/api/health")
+@app.get("/health", dependencies=[Depends(local_only)])
+@app.get("/api/health", dependencies=[Depends(local_only)])
 def health_check() -> Dict[str, Any]:
     """Health check endpoint reporting engine status, active providers, and configured port."""
     return {
@@ -140,12 +172,21 @@ def enhance_prompt(req: EnhanceRequest) -> Union[SurgeryResponse, StreamingRespo
             detail="Select at most 3 skills",
         )
 
+    valid_commands = skill_registry.valid_commands()
+    unknown_skills = [s for s in req.selected_skills if s.lower() not in valid_commands]
+    if unknown_skills:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown selected skill(s): {', '.join(unknown_skills)}",
+        )
+    selected_skills = [s for s in req.selected_skills if s.lower() in valid_commands]
+
     # Mode 1: Deep Surgery (Instructor structured JSON)
     if req.mode == "surgery":
         surgery_result: SurgeryResponse = adapter.enhance_surgery(
             prompt=clean_prompt,
             posture=req.posture,
-            selected_skills=req.selected_skills,
+            selected_skills=selected_skills,
         )
         return surgery_result
 
@@ -154,30 +195,38 @@ def enhance_prompt(req: EnhanceRequest) -> Union[SurgeryResponse, StreamingRespo
         stream_gen, provider, degraded = adapter.enhance_fast_stream_with_meta(
             prompt=clean_prompt,
             posture=req.posture,
-            selected_skills=req.selected_skills,
+            selected_skills=selected_skills,
         )
         return StreamingResponse(
             stream_gen,
             media_type="text/plain; charset=utf-8",
             headers={
-                "x-posture": req.posture,
-                "x-provider": provider,
-                "x-degraded": "true" if degraded else "false",
-            },
+                            "x-posture": req.posture,
+                            "x-provider": provider,
+                            "x-degraded": "true" if degraded else "false",
+                            "x-accel-buffering": "no",
+                        },
         )
 
     # Mode 3: Fast Synchronous (Widget standard JSON response)
-    result_text, provider = adapter.enhance_fast_sync(
+    result_text, provider, degraded = adapter.enhance_fast_sync(
         prompt=clean_prompt,
         posture=req.posture,
-        selected_skills=req.selected_skills,
+        selected_skills=selected_skills,
     )
     return {
         "result": result_text,
         "enhanced_prompt": result_text,
         "provider": provider,
+        "degraded": degraded,
         "posture": req.posture,
     }
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception(request: Request, exc: Exception):
+    logger.error("Unhandled error on %s: %s", request.url.path, exc, exc_info=True)
+    return JSONResponse({"detail": "Internal server error"}, status_code=500)
 
 
 if __name__ == "__main__":

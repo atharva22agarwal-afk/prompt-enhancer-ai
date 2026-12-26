@@ -137,4 +137,101 @@ describe("BFF /api/skills proxy", () => {
     const [url] = upstream.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("http://127.0.0.1:8000/api/skills?q=plan");
   });
+
+  it("rejects unexpected /api/skills query parameters", async () => {
+    const req = new Request("http://localhost:3005/api/skills?debug=1", {
+      method: "GET",
+      headers: { host: "localhost:3005" },
+    });
+
+    const res = await skillsGET(req);
+    expect(res.status).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("rejects an over-long /api/skills q parameter", async () => {
+    const req = new Request(`http://localhost:3005/api/skills?q=${"a".repeat(129)}`, {
+      method: "GET",
+      headers: { host: "localhost:3005" },
+    });
+
+    const res = await skillsGET(req);
+    expect(res.status).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+});
+
+describe("BFF POST security headers", () => {
+  beforeEach(() => {
+    upstream.mockReset();
+    vi.stubGlobal("fetch", upstream);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("rejects non-JSON content types with 415", async () => {
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "text/plain" },
+      body: "hello",
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(415);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("rejects oversized bodies with 413 before upstream", async () => {
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "a".repeat(17 * 1024) }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(413);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("rejects disallowed origins with 403", async () => {
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: {
+        host: "localhost:3005",
+        "content-type": "application/json",
+        origin: "https://evil.example",
+      },
+      body: JSON.stringify({ prompt: "hello" }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("forwards allowed origins and accepts bracketed IPv6 hosts", async () => {
+    upstream.mockResolvedValue(
+      new Response(JSON.stringify({ result: "ok" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: {
+        host: "[::1]:3005",
+        "content-type": "application/json",
+        origin: "http://localhost:3005",
+      },
+      body: JSON.stringify({ prompt: "hello" }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    const [, init] = upstream.mock.calls[0] as [string, RequestInit];
+    expect((init.headers as Record<string, string>).origin).toBe("http://localhost:3005");
+  });
 });

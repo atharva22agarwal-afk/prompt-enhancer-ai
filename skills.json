@@ -44,7 +44,7 @@
     "command": "/goal",
     "name": "Goal Mode",
     "description": "Run extra-thorough autonomous execution that persists until the entire goal is achieved and verified. Use for long-running tasks, overnight test-suite fixes, or full end-to-end completion.",
-    "keywords": ["goal", "overnight", "end-to-end", "complete", "thorough", "autonomous", "until", "passes"],
+    "keywords": ["goal", "overnight", "end-to-end", "complete", "thorough", "autonomous", "passes"],
     "source": "custom"
   },
   {

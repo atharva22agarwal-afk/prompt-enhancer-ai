@@ -159,3 +159,20 @@ def test_hybrid_fastembed_and_bm25_on_live_registry() -> None:
     matches = skill_registry.select_relevant("debug a slow python web app in chrome browser")
     assert len(matches) >= 1
     assert any(m.command in {"/browser", "/boost", "/systematic-debugging", "/dogfood"} for m in matches)
+
+
+def test_word_boundary_skill_matching_does_not_trigger_substrings(tmp_path):
+    custom_json = tmp_path / "skills.json"
+    custom_json.write_text(
+        '[{"id": "plan", "command": "/plan", "name": "Plan", "description": "Plan architecture", "keywords": ["plan"]}]',
+        encoding="utf-8",
+    )
+    registry = SkillRegistry(config_path=custom_json, gemini_root=tmp_path / ".gemini", enable_semantic=False)
+    assert registry.auto_match_skills("explain the airplane") == []
+
+
+def test_leading_skill_cap_is_three(tmp_path):
+    valid = {"/a", "/b", "/c", "/d"}
+    cleaned, applied = validate_leading_skills("/a /b /c /d\nBody", valid)
+    assert cleaned == "/a /b /c\nBody"
+    assert applied == ["/a", "/b", "/c"]

@@ -1,21 +1,26 @@
+import inspect
 import os
 import logging
 import socket
+import threading
+import time
 import uuid
-from typing import Union, Dict, Any
+from contextlib import asynccontextmanager
+from typing import Union, Dict, Any, Optional, Tuple
 from urllib.parse import urlparse
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from dotenv import load_dotenv
 
+# Load .env.local before importing engine modules, which read settings at import time.
+load_dotenv(override=True)
+load_dotenv(".env.local", override=True)
+
 from engine.models import EnhanceRequest, SurgeryResponse
 from engine.provider import adapter, get_configured_providers
 from engine.security import (_allowed_hosts, _client_is_loopback, _host_from_header, _is_testing, local_only)
 from engine.skills import skill_registry
-
-load_dotenv()
-load_dotenv(".env.local")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,10 +28,38 @@ logging.basicConfig(
 )
 logger = logging.getLogger("enhancer.server")
 
+
+def _parse_port(name: str, default: int) -> int:
+    """Parse a TCP port, falling back only when the variable is empty."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        port = int(raw)
+    except ValueError:
+        raise RuntimeError(f"{name} must be an integer; got {raw!r}") from None
+    if not 1 <= port <= 65535:
+        raise RuntimeError(f"{name} must be between 1 and 65535; got {port}")
+    return port
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Clean shutdown for any shared HTTP clients owned by the adapter."""
+    yield
+    http_client = getattr(adapter, "http_client", None)
+    close = getattr(http_client, "close", None)
+    if callable(close):
+        result = close()
+        if inspect.isawaitable(result):
+            await result
+
+
 app = FastAPI(
     title="Prompt Enhancer Intelligence Engine",
     description="FastAPI service powering fast streaming enhancements and deep prompt surgery via Instructor.",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 # CORS: explicit allowlist for the local Next.js dev server and widget origin.
@@ -73,7 +106,7 @@ async def security_headers_and_body_limit(request: Request, call_next):
     return response
 
 
-API_PORT = int(os.environ.get("API_PORT", 8000))
+API_PORT = _parse_port("API_PORT", 8000)
 
 
 def _local_reachable(base_url: str) -> bool:
@@ -90,7 +123,12 @@ def _local_reachable(base_url: str) -> bool:
         return False
 
 
-def _provider_status() -> Dict[str, object]:
+_STATUS_CACHE_TTL_SECONDS = 10.0
+_status_cache_lock = threading.Lock()
+_status_cache: Optional[Tuple[float, Dict[str, object]]] = None
+
+
+def _compute_provider_status() -> Dict[str, object]:
     configured = get_configured_providers()
     available: list[str] = []
     for name in configured:
@@ -105,6 +143,24 @@ def _provider_status() -> Dict[str, object]:
         "last_provider": adapter.last_provider,
         "last_degraded": adapter.last_degraded,
     }
+
+
+def _provider_status() -> Dict[str, object]:
+    """Return cached provider status for 10 seconds, guarded against bursts."""
+    global _status_cache
+    now = time.monotonic()
+    with _status_cache_lock:
+        cached = _status_cache
+        if cached is not None and now - cached[0] < _STATUS_CACHE_TTL_SECONDS:
+            return cached[1]
+
+    computed = _compute_provider_status()
+    with _status_cache_lock:
+        # Another request may have refreshed while this call was computing.
+        if _status_cache is not None and time.monotonic() - _status_cache[0] < _STATUS_CACHE_TTL_SECONDS:
+            return _status_cache[1]
+        _status_cache = (time.monotonic(), computed)
+        return computed
 
 
 @app.get("/health", dependencies=[Depends(local_only)])
@@ -227,4 +283,9 @@ async def unhandled_exception(request: Request, exc: Exception):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("server:app", host="127.0.0.1", port=API_PORT, reload=True)
+    uvicorn.run(
+        "server:app",
+        host="127.0.0.1",
+        port=API_PORT,
+        reload=os.environ.get("ENHANCER_RELOAD") == "1",
+    )

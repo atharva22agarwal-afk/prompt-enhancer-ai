@@ -1,7 +1,9 @@
 import os
 import re
 import logging
+import threading
 from typing import Generator, List, Optional, Tuple, Dict, Any
+from urllib.parse import urlparse
 from dotenv import load_dotenv
 
 from engine.models import DynamicChip, EnhanceRequest, IntentDiagnosis, PostureType, SurgeryResponse
@@ -12,7 +14,6 @@ from engine.guardrails import (
     wrap_input_boundary_with_nonce,
 )
 from engine.skills import skill_registry
-from engine.skills import skill_registry
 
 load_dotenv()
 load_dotenv(".env.local")
@@ -20,6 +21,37 @@ load_dotenv(".env.local")
 logger = logging.getLogger("enhancer.provider")
 
 STREAM_ERROR_SUFFIX = "\n\n[[ENHANCER_STREAM_ERROR]]"
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("Invalid %s=%r; using %.1f", name, raw, default)
+        return default
+    if value <= 0:
+        logger.warning("Invalid %s=%r; using %.1f", name, raw, default)
+        return default
+    return value
+
+
+def _validated_base_url(name: str, raw: Optional[str], default: str) -> str:
+    """Return an http(s) base URL; an explicit empty string disables the provider."""
+    if raw is None:
+        return default
+    value = raw.strip()
+    if not value:
+        return ""
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"{name} must be an http(s) URL; got {raw!r}")
+    return value
+
+
+GEMINI_TIMEOUT_S = _env_float("ENHANCER_GEMINI_TIMEOUT_S", 60.0)
+ANTHROPIC_TIMEOUT_S = _env_float("ENHANCER_ANTHROPIC_TIMEOUT_S", 60.0)
+SURGERY_TIMEOUT_S = _env_float("ENHANCER_SURGERY_TIMEOUT_S", 20.0)
 
 SYSTEM_PROMPT = """# Prompt Enhancer — Distilled System Prompt
 
@@ -75,14 +107,22 @@ def get_configured_providers() -> List[str]:
     providers = []
     if os.environ.get("GEMINI_API_KEY"):
         providers.append("gemini")
-    freellm_url = os.environ.get("FREELLMAPI_URL", "http://127.0.0.1:3001/v1/chat/completions")
+    freellm_url = _validated_base_url(
+        "FREELLMAPI_URL",
+        os.environ.get("FREELLMAPI_URL"),
+        "http://127.0.0.1:3001/v1/chat/completions",
+    )
     if freellm_url:
         providers.append("freellmapi")
     if os.environ.get("OPENAI_API_KEY"):
         providers.append("openai")
     if os.environ.get("ANTHROPIC_API_KEY"):
         providers.append("anthropic")
-    ollama_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    ollama_url = _validated_base_url(
+        "OLLAMA_BASE_URL",
+        os.environ.get("OLLAMA_BASE_URL"),
+        "http://127.0.0.1:11434/v1",
+    )
     if ollama_url:
         providers.append("ollama")
 
@@ -105,13 +145,22 @@ class LLMProviderAdapter:
         self.openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
         self.anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
         self.freellm_key = os.environ.get("FREELLMAPI_KEY", "").strip()
-        self.freellm_url = os.environ.get("FREELLMAPI_URL", "http://127.0.0.1:3001/v1/chat/completions")
-        base_freellm_v1 = self.freellm_url.replace("/chat/completions", "")
-        self.freellm_base = base_freellm_v1 if base_freellm_v1 else "http://127.0.0.1:3001/v1"
-        self.ollama_base = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
+        self.freellm_url = _validated_base_url(
+            "FREELLMAPI_URL",
+            os.environ.get("FREELLMAPI_URL"),
+            "http://127.0.0.1:3001/v1/chat/completions",
+        )
+        self.freellm_base = self.freellm_url.replace("/chat/completions", "") if self.freellm_url else ""
+        self.ollama_base = _validated_base_url(
+            "OLLAMA_BASE_URL",
+            os.environ.get("OLLAMA_BASE_URL"),
+            "http://127.0.0.1:11434/v1",
+        ).rstrip("/")
         self.ollama_model = os.environ.get("OLLAMA_MODEL", "llama3")
+        self.gemini_timeout_ms = int(GEMINI_TIMEOUT_S * 1000)
         self.last_provider = ""
         self.last_degraded = False
+        self._state_lock = threading.Lock()
 
     def _get_ordered_provider_keys(self) -> List[str]:
         all_providers = ["gemini", "freellmapi", "openai", "anthropic", "ollama"]
@@ -148,6 +197,7 @@ class LLMProviderAdapter:
             config=genai.types.GenerateContentConfig(
                 system_instruction=sys_prompt,
                 temperature=self._temperature(posture),
+                http_options=genai.types.HttpOptions(timeout=self.gemini_timeout_ms),
             ),
         )
 
@@ -167,7 +217,11 @@ class LLMProviderAdapter:
     ) -> Generator[str, None, None]:
         import anthropic
 
-        client = anthropic.Anthropic(api_key=self.anthropic_key)
+        client = anthropic.Anthropic(
+            api_key=self.anthropic_key,
+            timeout=ANTHROPIC_TIMEOUT_S,
+            max_retries=0,
+        )
         model_name = os.environ.get("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
         with client.messages.stream(
             model=model_name,
@@ -269,15 +323,18 @@ class LLMProviderAdapter:
                     logger.warning("Provider %s failed mid-stream after commit: %s", provider_name, exc)
                     yield STREAM_ERROR_SUFFIX
 
-            self.last_provider = provider
-            self.last_degraded = provider != self.default_provider
-            return committed(), provider, self.last_degraded
+            degraded = provider != self.default_provider
+            with self._state_lock:
+                self.last_provider = provider
+                self.last_degraded = degraded
+            return committed(), provider, degraded
 
         def offline_gen():
             yield self._offline_fast_enhance(prompt, posture, selected_skills=selected_skills)
 
-        self.last_provider = "offline-deterministic"
-        self.last_degraded = True
+        with self._state_lock:
+            self.last_provider = "offline-deterministic"
+            self.last_degraded = True
         return offline_gen(), "offline-deterministic", True
 
     def enhance_fast_stream_with_meta(
@@ -332,9 +389,11 @@ class LLMProviderAdapter:
             resp.clarifying_chips = self._default_chips(posture)
         resp.provider = provider_label
         resp.posture = posture
-        self.last_provider = provider_label
-        self.last_degraded = provider_label != self.default_provider
-        resp.degraded = self.last_degraded
+        degraded = provider_label != self.default_provider
+        with self._state_lock:
+            self.last_provider = provider_label
+            self.last_degraded = degraded
+        resp.degraded = degraded
         return resp
 
     def enhance_surgery(
@@ -357,7 +416,10 @@ class LLMProviderAdapter:
                 try:
                     import instructor
                     from google import genai
-                    client = genai.Client(api_key=self.gemini_key)
+                    client = genai.Client(
+                        api_key=self.gemini_key,
+                        http_options=genai.types.HttpOptions(timeout=self.gemini_timeout_ms),
+                    )
                     instructor_client = instructor.from_genai(client=client)
                     resp: SurgeryResponse = instructor_client.chat.completions.create(
                         model=self.gemini_model,
@@ -376,8 +438,12 @@ class LLMProviderAdapter:
                 try:
                     import instructor
                     import anthropic
-                    raw_client = anthropic.Anthropic(api_key=self.anthropic_key)
-                    instructor_client = instructor.from_anthropic(raw_client)
+                    raw_client = anthropic.Anthropic(
+                        api_key=self.anthropic_key,
+                        timeout=ANTHROPIC_TIMEOUT_S,
+                        max_retries=0,
+                    )
+                    instructor_client = instructor.from_anthropic(raw_client, max_retries=0)
                     model_name = os.environ.get("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
                     resp: SurgeryResponse = instructor_client.messages.create(
                         model=model_name,
@@ -413,7 +479,12 @@ class LLMProviderAdapter:
                 try:
                     import instructor
                     from openai import OpenAI
-                    client = OpenAI(base_url=base_url, api_key=api_key, timeout=1.5, max_retries=0)
+                    client = OpenAI(
+                        base_url=base_url,
+                        api_key=api_key,
+                        timeout=SURGERY_TIMEOUT_S,
+                        max_retries=0,
+                    )
                     instructor_client = instructor.from_openai(client, max_retries=0)
                     resp: SurgeryResponse = instructor_client.chat.completions.create(
                         model=model_name,
@@ -429,8 +500,9 @@ class LLMProviderAdapter:
 
         # 4. Deterministic offline fallback
         resp = self._offline_surgery_response(prompt, posture, selected_skills=selected_skills)
-        self.last_provider = "offline-deterministic"
-        self.last_degraded = True
+        with self._state_lock:
+            self.last_provider = "offline-deterministic"
+            self.last_degraded = True
         resp.degraded = True
         return resp
 

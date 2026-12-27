@@ -64,8 +64,12 @@ def strip_anti_chatter(text: str) -> str:
     """
     cleaned = text.strip()
     # Remove leading quotes or code block wrapper if model wrapped entire response
-    if cleaned.startswith("```markdown") and cleaned.endswith("```"):
-        cleaned = cleaned[11:-3].strip()
+    if (
+            cleaned.startswith("```markdown")
+            and cleaned.endswith("```")
+            and cleaned.count("```") == 2
+        ):
+            cleaned = cleaned[11:-3].strip()
     elif cleaned.startswith("```") and cleaned.endswith("```") and cleaned.count("```") == 2:
         # Only unwrap if it's wrapping the entire prompt
         lines = cleaned.splitlines()
@@ -155,8 +159,11 @@ class AntiChatterStreamFilter:
             return chunk
 
         self.buffer += chunk
-        # Wait until first line finishes (or buffer reaches limit) so leading slash commands validate cleanly
-        if len(self.buffer) >= self.buffer_chars or "\n" in self.buffer:
+        # Wait for two newlines (or the safety limit) so a preamble on line 1
+        # does not hide slash commands on line 2, and no command token is split.
+        if "\n" in self.buffer and (
+            self.buffer.count("\n") >= 2 or len(self.buffer) >= self.buffer_chars
+        ):
             self.preamble_checked = True
             cleaned = self._clean_initial_buffer(self.buffer)
             self.buffer = ""

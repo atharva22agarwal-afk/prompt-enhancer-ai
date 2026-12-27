@@ -2,6 +2,8 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
@@ -20,28 +22,30 @@ RRF_K = 60
 MAX_SKILL_FILE_BYTES = 64 * 1024
 
 _EMBED_MODEL_CACHE: Optional[Any] = None
-_EMBED_MODEL_FAILED = False
+_EMBED_MODEL_LOCK = threading.Lock()
+_EMBED_RETRY_AT = 0.0
 
 
 def _get_embedding_model() -> Optional[Any]:
     """Lazily loads and caches the local FastEmbed ONNX model once per process."""
-    global _EMBED_MODEL_CACHE, _EMBED_MODEL_FAILED
+    global _EMBED_MODEL_CACHE, _EMBED_RETRY_AT
     if os.environ.get("FASTEMBED_DISABLED", "").lower() in ("1", "true", "yes"):
         return None
-    if _EMBED_MODEL_CACHE is not None:
-        return _EMBED_MODEL_CACHE
-    if _EMBED_MODEL_FAILED:
-        return None
-    try:
-        from fastembed import TextEmbedding
+    with _EMBED_MODEL_LOCK:
+        if _EMBED_MODEL_CACHE is not None:
+            return _EMBED_MODEL_CACHE
+        if time.monotonic() < _EMBED_RETRY_AT:
+            return None
+        try:
+            from fastembed import TextEmbedding
 
-        _EMBED_MODEL_CACHE = TextEmbedding(model_name=DEFAULT_EMBED_MODEL)
-        logger.info(f"Loaded FastEmbed model: {DEFAULT_EMBED_MODEL}")
-        return _EMBED_MODEL_CACHE
-    except Exception as exc:
-        _EMBED_MODEL_FAILED = True
-        logger.warning(f"FastEmbed unavailable ({exc}); falling back to BM25-only retrieval.")
-        return None
+            _EMBED_MODEL_CACHE = TextEmbedding(model_name=DEFAULT_EMBED_MODEL)
+            logger.info(f"Loaded FastEmbed model: {DEFAULT_EMBED_MODEL}")
+            return _EMBED_MODEL_CACHE
+        except Exception as exc:
+            _EMBED_RETRY_AT = time.monotonic() + 60
+            logger.warning(f"FastEmbed unavailable ({exc}); falling back to BM25-only retrieval.")
+            return None
 
 
 def _tokenize(text: str) -> List[str]:
@@ -59,6 +63,15 @@ class SkillInfo(BaseModel):
     description: str = Field(description="Concise summary of when to apply this skill")
     keywords: List[str] = Field(default_factory=list, description="Trigger keywords for relevance matching")
     source: str = Field(default="gemini", description="Origin: custom, user, builtin, or plugin")
+
+def _mentions_skill(prompt_lower: str, skill: SkillInfo) -> bool:
+    """Match skill IDs/commands on word boundaries, not substrings."""
+    for value in (skill.id.lower(), skill.command.lower().lstrip("/")):
+        if re.search(rf"(?<![a-z0-9_-]){re.escape(value)}(?![a-z0-9_-])", prompt_lower):
+            return True
+    return False
+
+
 
 
 def _sanitize_skill_text(value: str, limit: int) -> str:
@@ -192,81 +205,89 @@ class SkillRegistry:
         self.config_path = config_path or Path(__file__).resolve().parent.parent / "skills.json"
         self.gemini_root = gemini_root or Path(os.environ.get("GEMINI_HOME", Path.home() / ".gemini"))
         self.enable_semantic = enable_semantic
-        self._skills: List[SkillInfo] = []
+        self._lock = threading.RLock()
+        self._skills: Tuple[SkillInfo, ...] = ()
+        self._skill_texts: Tuple[str, ...] = ()
+        self._skill_tokens: Tuple[frozenset[str], ...] = ()
         self._bm25: Optional[Any] = None
-        self._skill_tokens: List[Set[str]] = []
-        self._skill_texts: List[str] = []
         self._skill_embeddings: Optional[np.ndarray] = None
         self.reload()
 
     def reload(self) -> List[SkillInfo]:
-        """Reloads skills from skills.json and ~/.gemini and rebuilds BM25 index."""
-        merged: Dict[str, SkillInfo] = {}
+        """Reload skills and atomically replace the immutable search snapshot."""
+        with self._lock:
+            merged: Dict[str, SkillInfo] = {}
 
-        for skill in _discover_gemini_skills(self.gemini_root):
-            merged[skill.command.lower()] = skill
+            for skill in _discover_gemini_skills(self.gemini_root):
+                merged[skill.command.lower()] = skill
 
-        # Custom skills.json overrides discovered skills with the same command
-        for skill in _load_custom_skills(self.config_path):
-            merged[skill.command.lower()] = skill
+            # Custom skills.json overrides discovered skills with the same command
+            for skill in _load_custom_skills(self.config_path):
+                merged[skill.command.lower()] = skill
 
-        self._skills = list(merged.values())
-        self._skill_texts = [
-            f"{s.command} {s.name}: {s.description} {' '.join(s.keywords)}"
-            for s in self._skills
-        ]
-        tokenized_corpus = [_tokenize(text) for text in self._skill_texts]
-        self._skill_tokens = [set(tokens) for tokens in tokenized_corpus]
-        self._skill_embeddings = None
+            skills = tuple(merged.values())
+            texts = tuple(
+                f"{s.command} {s.name}: {s.description} {' '.join(s.keywords)}"
+                for s in skills
+            )
+            tokenized_corpus = [_tokenize(text) for text in texts]
+            tokens = tuple(frozenset(tokens) for tokens in tokenized_corpus)
 
-        if tokenized_corpus:
-            try:
-                from rank_bm25 import BM25Okapi
+            bm25 = None
+            if tokenized_corpus:
+                try:
+                    from rank_bm25 import BM25Okapi
 
-                self._bm25 = BM25Okapi(tokenized_corpus)
-            except Exception as exc:
-                logger.warning(f"BM25 initialization failed ({exc}); using token overlap fallback.")
-                self._bm25 = None
-        else:
-            self._bm25 = None
+                    bm25 = BM25Okapi(tokenized_corpus)
+                except Exception as exc:
+                    logger.warning(f"BM25 initialization failed ({exc}); using token overlap fallback.")
 
-        logger.info(f"Loaded {len(self._skills)} skills into SkillRegistry.")
-        return self._skills
+            self._skills = skills
+            self._skill_texts = texts
+            self._skill_tokens = tokens
+            self._bm25 = bm25
+            self._skill_embeddings = None
+
+            logger.info(f"Loaded {len(skills)} skills into SkillRegistry.")
+            return list(skills)
 
     def _ensure_embeddings(self) -> Optional[np.ndarray]:
         """Lazily embeds skill descriptions using FastEmbed ONNX model."""
-        if not self.enable_semantic or not self._skills:
-            return None
-        if self._skill_embeddings is not None:
-            return self._skill_embeddings
+        with self._lock:
+            if not self.enable_semantic or not self._skills:
+                return None
+            if self._skill_embeddings is not None:
+                return self._skill_embeddings
 
-        model = _get_embedding_model()
-        if model is None:
-            return None
+            model = _get_embedding_model()
+            if model is None:
+                return None
 
-        try:
-            vectors = np.asarray(list(model.embed(self._skill_texts)), dtype=np.float32)
-            norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-            norms[norms == 0] = 1.0
-            self._skill_embeddings = vectors / norms
-            return self._skill_embeddings
-        except Exception as exc:
-            logger.warning(f"Failed to embed skill corpus: {exc}")
-            return None
+            try:
+                vectors = np.asarray(list(model.embed(self._skill_texts)), dtype=np.float32)
+                norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+                norms[norms == 0] = 1.0
+                self._skill_embeddings = vectors / norms
+                return self._skill_embeddings
+            except Exception as exc:
+                logger.warning(f"Failed to embed skill corpus: {exc}")
+                return None
 
     def list_skills(self, query: str = "") -> List[SkillInfo]:
         """Returns all skills, optionally filtered by a search query."""
+        skills = self._skills
         if not query.strip():
-            return list(self._skills)
+            return list(skills)
         q = query.strip().lower()
         return [
-            s for s in self._skills
+            s for s in skills
             if q in s.command.lower() or q in s.name.lower() or q in s.description.lower()
         ]
 
     def valid_commands(self) -> Set[str]:
         """Returns the canonical set of valid slash commands (lowercase)."""
-        return {s.command.lower() for s in self._skills}
+        skills = self._skills
+        return {s.command.lower() for s in skills}
 
     def resolve_selected_commands(
         self,
@@ -284,13 +305,18 @@ class SkillRegistry:
                 resolved.append(command)
         return resolved
 
+    def _snapshot(self):
+        with self._lock:
+            return self._skills, self._skill_tokens, self._bm25
+
     def _hybrid_rank(
         self,
         prompt: str,
         explicit_set: Set[str],
     ) -> List[Tuple[float, Set[str], SkillInfo]]:
         """Ranks skills via BM25 + FastEmbed Reciprocal Rank Fusion (RRF)."""
-        if not self._skills:
+        skills, tokens, bm25 = self._snapshot()
+        if not skills:
             return []
 
         prompt_lower = prompt.lower()
@@ -299,18 +325,18 @@ class SkillRegistry:
 
         # 1. BM25 lexical scores + exact token-overlap floor (handles tiny corpora where BM25 IDF == 0)
         overlap_counts = np.array(
-            [float(len(query_token_set & st)) for st in self._skill_tokens],
+            [float(len(query_token_set & st)) for st in tokens],
             dtype=np.float64,
         )
-        if self._bm25 is not None and query_tokens:
-            raw_bm25 = np.maximum(0.0, np.asarray(self._bm25.get_scores(query_tokens), dtype=np.float64))
+        if bm25 is not None and query_tokens:
+            raw_bm25 = np.maximum(0.0, np.asarray(bm25.get_scores(query_tokens), dtype=np.float64))
             bm25_scores = raw_bm25 + (overlap_counts * 0.25)
         else:
             bm25_scores = overlap_counts
 
         # Boost exact command/id mentions in the prompt
-        for idx, skill in enumerate(self._skills):
-            if skill.id.lower() in prompt_lower or skill.command.lower() in prompt_lower:
+        for idx, skill in enumerate(skills):
+            if _mentions_skill(prompt_lower, skill):
                 bm25_scores[idx] += 5.0
 
         bm25_ranked = [
@@ -342,7 +368,7 @@ class SkillRegistry:
 
         # 3. Reciprocal Rank Fusion (RRF)
         results: List[Tuple[float, Set[str], SkillInfo]] = []
-        for idx, skill in enumerate(self._skills):
+        for idx, skill in enumerate(skills):
             if skill.command.lower() in explicit_set or skill.id.lower() in explicit_set:
                 continue
 
@@ -359,7 +385,7 @@ class SkillRegistry:
             if skill.source == "custom" and (b_rank is not None or s_rank is not None):
                 rrf += 0.004  # Gentle tie-breaker for curated core commands
 
-            matched_tokens = query_token_set & self._skill_tokens[idx]
+            matched_tokens = query_token_set & tokens[idx]
             results.append((rrf, matched_tokens, skill))
 
         results.sort(key=lambda item: item[0], reverse=True)
@@ -372,9 +398,10 @@ class SkillRegistry:
         max_skills: int = 12,
     ) -> List[SkillInfo]:
         """Selects explicitly requested skills plus top hybrid-ranked skills."""
+        skills = self._skills
         explicit_set = {c.strip().lower() for c in (selected_commands or []) if c.strip()}
         explicit_skills = [
-            s for s in self._skills
+            s for s in skills
             if s.command.lower() in explicit_set or s.id.lower() in explicit_set
         ]
 
@@ -389,16 +416,18 @@ class SkillRegistry:
         max_auto: int = 3,
     ) -> List[SkillInfo]:
         """Returns selected skills plus up to max_auto non-redundant hybrid matches only when required."""
+        skills = self._skills
+        tokens = self._skill_tokens
         prompt_lower = prompt.lower()
         query_token_set = set(_tokenize(prompt_lower))
         explicit_set = {c.strip().lower() for c in (selected_commands or []) if c.strip()}
 
         explicit_skills: List[SkillInfo] = []
         covered_tokens: Set[str] = set()
-        for idx, skill in enumerate(self._skills):
+        for idx, skill in enumerate(skills):
             if skill.command.lower() in explicit_set or skill.id.lower() in explicit_set:
                 explicit_skills.append(skill)
-                covered_tokens.update(query_token_set & self._skill_tokens[idx])
+                covered_tokens.update(query_token_set & tokens[idx])
 
         ranked = self._hybrid_rank(prompt, explicit_set)
         if not ranked:
@@ -410,7 +439,7 @@ class SkillRegistry:
         for rrf_score, matched_tokens, skill in ranked:
             if len(auto_chosen) >= max_auto:
                 break
-            is_explicit_mention = skill.id.lower() in prompt_lower
+            is_explicit_mention = _mentions_skill(prompt_lower, skill)
             # Require either strong BM25+Semantic agreement or explicit/dense match
             strong_match = rrf_score >= (1.0 / (RRF_K + 10)) or len(matched_tokens) >= 2 or is_explicit_mention
             if not strong_match:

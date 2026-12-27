@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from engine.guardrails import wrap_input_boundary, wrap_input_boundary_with_nonce
+from engine.guardrails import (
+    filter_stream,
+    strip_anti_chatter,
+    wrap_input_boundary,
+    wrap_input_boundary_with_nonce,
+)
 from engine.provider import build_system_prompt
 
 
@@ -78,3 +83,20 @@ def test_gemini_request_does_not_put_system_prompt_in_contents(monkeypatch):
 
     assert captured["contents"] == ["USER_CONTENT"]
     assert captured["config"]["system_instruction"] == "SYSTEM_PROMPT"
+
+
+def test_multiblock_markdown_is_not_unwrapped():
+    text = "```markdown\nblock one\n```\nblock two\n```"
+    assert strip_anti_chatter(text) == text
+
+
+def test_stream_filter_validates_commands_after_preamble_on_next_line():
+    chunks = ["Here is your enhanced prompt:\n", "/plan /fake\n", "Do it"]
+    out = "".join(filter_stream(chunks, {"/plan"}))
+    assert out == "/plan\nDo it"
+
+
+def test_stream_filter_does_not_split_a_slash_token():
+    chunks = ["/pl", "an /multiagent\n", "Do it"]
+    out = "".join(filter_stream(chunks, {"/plan", "/multiagent"}))
+    assert out == "/plan /multiagent\nDo it"

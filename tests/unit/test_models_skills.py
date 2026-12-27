@@ -7,7 +7,7 @@ from engine.models import EnhanceRequest, IntentDiagnosis
 
 
 def test_normalizes_and_deduplicates_skills():
-    req = EnhanceRequest(prompt="hi", selected_skills=["plan", "/plan", "/multiagent"])
+    req = EnhanceRequest(prompt="hi", selected_skills=["plan", "/PLAN", "/multiagent"])
     assert req.selected_skills == ["/plan", "/multiagent"]
 
 

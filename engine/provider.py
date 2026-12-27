@@ -304,7 +304,7 @@ class LLMProviderAdapter:
         prompt: str,
         posture: PostureType,
         selected_skills: Optional[List[str]] = None,
-    ) -> Tuple[str, str]:
+    ) -> Tuple[str, str, bool]:
         """Synchronous enhancement for widget or non-streaming callers."""
         gen, provider, degraded = self.enhance_fast_stream_with_meta(
             prompt, posture, selected_skills=selected_skills

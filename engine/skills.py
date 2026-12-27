@@ -64,7 +64,7 @@ class SkillInfo(BaseModel):
 def _sanitize_skill_text(value: str, limit: int) -> str:
     """Removes control characters and neutralizes XML-like brackets before prompt use."""
     cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", value or "")
-    cleaned = cleaned.replace("<", "&lt;").replace(">", "&gt;")
+    cleaned = cleaned.replace("<", "‹").replace(">", "›")
     return " ".join(cleaned.split())[:limit]
 
 

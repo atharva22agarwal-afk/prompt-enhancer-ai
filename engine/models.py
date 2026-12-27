@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 PostureType = Literal["architect", "razor", "maverick"]
 EnhanceMode = Literal["fast", "surgery"]
 
-SKILL_ID_RE = re.compile(r"^/?[a-z0-9][a-z0-9_-]{0,63}$")
+SKILL_ID_RE = re.compile(r"^/?[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 MAX_SELECTED_SKILLS = 3
 
 
@@ -33,7 +33,7 @@ class EnhanceRequest(BaseModel):
         seen: set[str] = set()
         normalized: List[str] = []
         for raw in values:
-            value = (raw or "").strip()
+            value = (raw or "").strip().lower()
             if not SKILL_ID_RE.match(value):
                 raise ValueError(f"Invalid skill ID: {raw!r}")
             command = value if value.startswith("/") else f"/{value}"

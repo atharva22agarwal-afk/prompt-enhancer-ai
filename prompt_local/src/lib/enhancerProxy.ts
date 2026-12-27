@@ -3,6 +3,7 @@ import { allowed } from "@/lib/ratelimit";
 
 const UPSTREAM_TIMEOUT_MS = 40_000;
 const MAX_BODY_BYTES = 16 * 1024;
+const TRUSTED_PROXY = process.env.ENHANCER_TRUSTED_PROXY === "1";
 const ALLOWED_ORIGINS = new Set([
   "http://localhost:3005",
   "http://127.0.0.1:3005",
@@ -68,7 +69,9 @@ export async function proxyUpstream(
     return jsonError("Forbidden", 403);
   }
 
-  const client = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  const client = TRUSTED_PROXY
+    ? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local"
+    : "local";
   if (!allowed(client)) {
     return jsonError("Too many requests", 429, { "retry-after": "60" });
   }

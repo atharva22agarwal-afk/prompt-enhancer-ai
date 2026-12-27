@@ -5,7 +5,7 @@
 - **Base commit:** `e32927c` (`feat: initial public release of Prompt Enhancer`)
 - **Tag:** `v1.0.0` (created and pushed)
 - **Branch:** `fix/remediation`
-- **Working copy:** `C:\Users\athar\OneDrive\Desktop\prompt enhancer` (junction from `C:\Users\athar\Desktop\prompt enhancer`)
+- **Working copy:** local repository checkout (path intentionally not recorded)
 
 ## Toolchain
 

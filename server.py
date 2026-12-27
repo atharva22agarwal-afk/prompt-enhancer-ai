@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 
 from engine.models import EnhanceRequest, SurgeryResponse
 from engine.provider import adapter, get_configured_providers
-from engine.security import local_only
+from engine.security import (_allowed_hosts, _client_is_loopback, _host_from_header, _is_testing, local_only)
 from engine.skills import skill_registry
 
 load_dotenv()
@@ -33,7 +33,7 @@ app = FastAPI(
 # No credentials are used, so wildcard credentialed requests are not possible.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3005", "http://127.0.0.1:3005"],
+    allow_origins=["http://localhost:3005", "http://127.0.0.1:3005", "http://[::1]:3005"],
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
@@ -45,6 +45,10 @@ MAX_REQUEST_BYTES = 64 * 1024
 
 @app.middleware("http")
 async def security_headers_and_body_limit(request: Request, call_next):
+    host = _host_from_header(request.headers.get("host") or "")
+    if host not in _allowed_hosts() or (not _is_testing() and not _client_is_loopback(request)):
+        return JSONResponse({"detail": "Forbidden"}, status_code=403)
+
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         declared = request.headers.get("content-length")
         if declared:
@@ -66,8 +70,6 @@ async def security_headers_and_body_limit(request: Request, call_next):
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Request-ID"] = request_id
-    if request.url.path == "/api/enhance" and "text/event-stream" in response.headers.get("content-type", ""):
-        response.headers["X-Accel-Buffering"] = "no"
     return response
 
 
@@ -164,12 +166,6 @@ def enhance_prompt(req: EnhanceRequest) -> Union[SurgeryResponse, StreamingRespo
         raise HTTPException(
             status_code=413,
             detail=f"Prompt too long ({len(clean_prompt)}/4000 characters)",
-        )
-
-    if len(req.selected_skills) > 3:
-        raise HTTPException(
-            status_code=422,
-            detail="Select at most 3 skills",
         )
 
     valid_commands = skill_registry.valid_commands()

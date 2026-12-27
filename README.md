@@ -251,10 +251,9 @@ npm run build
 ## Current Known Limitations (Honest Status)
 
 1. **`1.5s` timeout on OpenAI-compatible providers:** `engine/provider.py` sets `timeout=1.5` for `freellmapi`, `openai`, and `ollama`, which is tight for slower models.
-2. **Offline provider reporting quirk:** `enhance_fast_sync` in `engine/provider.py` checks `self.gemini_key or self.freellm_url` instead of tracking whether the offline fallback actually ran.
-3. **Dual system prompts:** `server.py` / `engine/provider.py` and `prompt_local/src/app/api/enhance/route.ts` maintain separate system prompts.
-4. **Optional `anthropic` package:** `anthropic` is imported dynamically in `engine/provider.py` if `ANTHROPIC_API_KEY` is set, without being pinned in `requirements.txt`.
-5. **DeepEval placeholder:** `evals/test_benchmarks.py` constructs `LLMTestCase` objects without running a DeepEval scoring metric yet.
+2. **Dual system prompts:** `server.py` / `engine/provider.py` and `prompt_local/src/app/api/enhance/route.ts` maintain separate system prompts.
+3. **Optional `anthropic` package:** `anthropic` is imported dynamically in `engine/provider.py` if `ANTHROPIC_API_KEY` is set, without being pinned in `requirements.txt`.
+4. **DeepEval placeholder:** `evals/test_benchmarks.py` constructs `LLMTestCase` objects without running a DeepEval scoring metric yet.
 
 ---
 

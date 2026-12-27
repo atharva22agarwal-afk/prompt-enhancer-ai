@@ -110,5 +110,5 @@ Provide an ultra-fast, local-first **Prompt Intelligence Engine** that:
 
 ### Planned Improvements (Backlog)
 1. **Unified System Prompt:** Share one prompt/skill contract between `engine/provider.py` and `prompt_local/src/app/api/enhance/route.ts`.
-2. **Fix Provider Reporting & Timeouts:** Report `"offline-deterministic"` accurately in `enhance_fast_sync` when offline fallback triggers, and increase the `1.5s` OpenAI-compatible client timeout.
+2. **Provider Timeouts:** Increase the `1.5s` OpenAI-compatible client timeout.
 3. **Skill Precision Eval Matrix:** Expand `evals/` with 30+ labeled `(prompt -> expected_skills)` test cases including negative (`0 skills`) cases.

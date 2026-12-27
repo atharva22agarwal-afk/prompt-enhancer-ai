@@ -32,6 +32,6 @@ def test_control_chars_and_brackets_are_sanitized(tmp_path):
     skill = next(s for s in registry.list_skills() if s.command == "/evil")
     assert "\x00" not in skill.name
     assert "<" not in skill.name and ">" not in skill.name
-    assert "&lt;script&gt;" in skill.name
+    assert "‹script›" in skill.name
     assert "<b>" not in skill.description and "</b>" not in skill.description
-    assert "&lt;b&gt;" in skill.description
+    assert "‹b›" in skill.description

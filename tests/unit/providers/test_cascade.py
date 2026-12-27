@@ -13,14 +13,6 @@ class FakeAdapter(LLMProviderAdapter):
         self.freellm_key = ""
         self._gemini_chunks = gemini_chunks
         self._openai_chunks = openai_chunks
-
-    def __init__(self, gemini_chunks, openai_chunks):
-        super().__init__()
-        self.default_provider = "gemini"
-        self.gemini_key = "test-key"
-        self.freellm_key = ""
-        self._gemini_chunks = gemini_chunks
-        self._openai_chunks = openai_chunks
         self.gemini_calls = 0
         self.openai_calls = 0
 

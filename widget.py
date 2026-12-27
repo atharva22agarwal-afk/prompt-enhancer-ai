@@ -1,13 +1,19 @@
 import os
+import queue
 import sys
+import tempfile
 import time
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import threading
 import ctypes
+from ctypes import wintypes
+from urllib.parse import urlparse
 import tkinter as tk
 import pyperclip
 import requests
+from dotenv import load_dotenv
 
 try:
     import pyautogui
@@ -20,36 +26,65 @@ except Exception:  # pragma: no cover - non-Windows/CI
     keyboard = None
 
 # ─── Configuration & Logging (deferred until runtime start) ──────────
+MAX_PROMPT_LENGTH = 4000
+_REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def _validate_api_url(url: str) -> str:
+    """Allow HTTPS anywhere or HTTP strictly on loopback hosts."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https":
+        return url
+    if parsed.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return url
+    raise ValueError(f"Refusing insecure non-loopback ENHANCER_API_URL: {url}")
+
+
 API_URL = os.environ.get("ENHANCER_API_URL", "http://127.0.0.1:8000/api/enhance")
 API_TOKEN = os.environ.get("ENHANCER_API_TOKEN", "").strip()
 
 _log_dir = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "PromptEnhancer")
 _config_file = os.path.join(_log_dir, "config.json")
-_pid_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".pid")
+_pid_file = os.path.join(_REPO_ROOT, ".pid")
 
 log = logging.getLogger("enhancer")
 
 
 def init_widget_runtime() -> None:
-    """Create log/config locations and write the PID file once at startup.
+    """Load env, configure rotating logs, and write PID once at startup.
 
     Import must stay side-effect free so headless CI can import the module and
     test the clipboard/hotkey logic without a display, writable profile, or
     Windows-only APIs.
     """
-    global _log_dir, _config_file, _pid_file
+    global API_URL, API_TOKEN, _log_dir, _config_file, _pid_file
+    load_dotenv(os.path.join(_REPO_ROOT, ".env"), override=False)
+    load_dotenv(os.path.join(_REPO_ROOT, ".env.local"), override=True)
+    port_raw = (os.environ.get("API_PORT") or "8000").strip()
+    port = port_raw if port_raw.isdigit() and 1 <= int(port_raw) <= 65535 else "8000"
+    API_URL = _validate_api_url(
+        (os.environ.get("ENHANCER_API_URL") or f"http://127.0.0.1:{port}/api/enhance").strip()
+    )
+    API_TOKEN = (os.environ.get("ENHANCER_API_TOKEN") or "").strip()
+
     _log_dir = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "PromptEnhancer")
     os.makedirs(_log_dir, exist_ok=True)
     _config_file = os.path.join(_log_dir, "config.json")
-    _pid_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".pid")
-    logging.basicConfig(
-        filename=os.path.join(_log_dir, "widget.log"),
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-    )
+    _pid_file = os.path.join(_REPO_ROOT, ".pid")
+    if not log.handlers:
+        handler = RotatingFileHandler(
+            os.path.join(_log_dir, "widget.log"),
+            maxBytes=1_000_000,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        log.addHandler(handler)
+        log.setLevel(logging.INFO)
     log.info("Prompt Enhancer widget initializing...")
     try:
-        with open(_pid_file, "w") as f:
+        with open(_pid_file, "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
     except Exception as exc:
         log.warning(f"Could not write .pid file: {exc}")
@@ -98,11 +133,16 @@ class FloatingButton:
         except Exception as exc:
             log.warning(f"Failed to load config: {exc}")
 
-        # Prevent the window from stealing keyboard focus on click
+        # Prevent the window from stealing keyboard focus on click (64-bit safe HWND types)
         try:
+            user32 = ctypes.windll.user32
+            user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.GetWindowLongW.restype = ctypes.c_long
+            user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+            user32.SetWindowLongW.restype = ctypes.c_long
             hwnd = int(self.root.frame(), 16)
-            style = ctypes.windll.user32.GetWindowLongW(hwnd, -20)
-            ctypes.windll.user32.SetWindowLongW(hwnd, -20, style | 0x08000000)
+            style = user32.GetWindowLongW(hwnd, -20)
+            user32.SetWindowLongW(hwnd, -20, style | 0x08000000)
         except Exception as exc:
             log.warning(f"Could not set WS_EX_NOACTIVATE; widget may steal focus: {exc}")
 
@@ -113,15 +153,21 @@ class FloatingButton:
         self.canvas.pack()
 
         self._lock = threading.Lock()
+        self._ui_queue: queue.Queue[str] = queue.Queue()
         self._dragged   = False
+        self._drag_start_x = 0
+        self._drag_start_y = 0
         self._busy      = False
         self._pulse_r   = 0
         self._pulse_dir = 1   # 1 = growing, -1 = shrinking
         self._pulse_job = None
+        self._error_job = None
+        self._ui_poll_job = None
         self._current_state = "idle"
 
         self._draw("idle")
         self._animate_pulse()
+        self._poll_ui_queue()
 
         self.canvas.bind("<ButtonPress-1>",   self._on_press)
         self.canvas.bind("<B1-Motion>",       self._on_drag)
@@ -144,57 +190,99 @@ class FloatingButton:
 
     def _set_posture(self, posture: str) -> None:
         if posture in POSTURE_COLORS:
-            self.posture = posture
+            with self._lock:
+                self.posture = posture
             log.info(f"Switched active posture to: {posture}")
             try:
-                with open(_config_file, "w", encoding="utf-8") as f:
-                    json.dump({"posture": self.posture}, f)
+                os.makedirs(os.path.dirname(_config_file), exist_ok=True)
+                fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(_config_file), suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        json.dump({"posture": posture}, f)
+                    os.replace(tmp_path, _config_file)
+                except Exception:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                    raise
             except Exception as exc:
                 log.warning(f"Could not save config: {exc}")
             self._set_state(self._current_state)
 
     # ─── Thread-Safe State Dispatcher ───────────────────────────────
 
+    def _poll_ui_queue(self) -> None:
+        """Drain worker-thread UI state updates safely on the Tk main thread."""
+        try:
+            while True:
+                state = self._ui_queue.get_nowait()
+                if self._error_job is not None:
+                    try:
+                        self.root.after_cancel(self._error_job)
+                    except Exception:
+                        pass
+                    self._error_job = None
+                self._current_state = state
+                self._draw(state)
+                if state == "error":
+                    self._error_job = self.root.after(1500, lambda: self._set_state("idle"))
+        except queue.Empty:
+            pass
+        self._ui_poll_job = self.root.after(30, self._poll_ui_queue)
+
     def _set_state(self, state: str) -> None:
-        """Always route drawing calls through the Tk main thread."""
-        self._current_state = state
-        self.root.after(0, lambda: self._draw(state))
+        """Enqueue drawing updates so worker threads never call Tk APIs directly."""
+        self._ui_queue.put(state)
 
     def _flash_error(self) -> None:
         """Flash red for 1.5 seconds, then return to idle."""
         self._set_state("error")
-        self.root.after(1500, lambda: self._set_state("idle"))
 
     # ─── Context Menu & Quit ────────────────────────────────────────
 
     def _show_context_menu(self, event: tk.Event) -> None:
+        with self._lock:
+            current_posture = self.posture
         menu = tk.Menu(self.root, tearoff=0)
         menu.add_command(
-            label=f"{'✓ ' if self.posture == 'architect' else '   '}Posture: Architect (Blue)",
+            label=f"{'✓ ' if current_posture == 'architect' else '   '}Posture: Architect (Blue)",
             command=lambda: self._set_posture("architect")
         )
         menu.add_command(
-            label=f"{'✓ ' if self.posture == 'razor' else '   '}Posture: Razor (Amber)",
+            label=f"{'✓ ' if current_posture == 'razor' else '   '}Posture: Razor (Amber)",
             command=lambda: self._set_posture("razor")
         )
         menu.add_command(
-            label=f"{'✓ ' if self.posture == 'maverick' else '   '}Posture: Maverick (Purple)",
+            label=f"{'✓ ' if current_posture == 'maverick' else '   '}Posture: Maverick (Purple)",
             command=lambda: self._set_posture("maverick")
         )
         menu.add_separator()
         menu.add_command(label="Stop / Exit Enhancer", command=self._quit)
-        menu.tk_popup(event.x_root, event.y_root)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                menu.grab_release()
+            except Exception:
+                pass
 
     def _quit(self) -> None:
         log.info("Widget shutting down cleanly...")
-        if self._pulse_job is not None:
+        if keyboard is not None:
             try:
-                self.root.after_cancel(self._pulse_job)
+                keyboard.unhook_all_hotkeys()
             except Exception:
                 pass
+        for job in (self._pulse_job, self._error_job, self._ui_poll_job):
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:
+                    pass
         try:
             if os.path.exists(_pid_file):
-                os.remove(_pid_file)
+                with open(_pid_file, "r", encoding="utf-8") as f:
+                    if f.read().strip() == str(os.getpid()):
+                        os.remove(_pid_file)
         except Exception:
             pass
         self.root.quit()
@@ -304,7 +392,7 @@ class FloatingButton:
         self._set_state("busy")
 
         try:
-            text = pyperclip.paste().strip()
+            text = (pyperclip.paste() or "").strip()
         except Exception as exc:
             log.error(f"Clipboard read failed on click: {exc}")
             text = ""
@@ -348,7 +436,7 @@ class FloatingButton:
                 pyperclip.copy("")  # clear AFTER backup so empty selection is detectable
                 automation.hotkey("ctrl", "c")
                 time.sleep(0.25)
-                text = pyperclip.paste().strip()
+                text = (pyperclip.paste() or "").strip()
             except Exception as exc:
                 log.error(f"Hotkey copy sequence failed: {exc}")
                 text = ""
@@ -378,12 +466,25 @@ class FloatingButton:
 
     # ─── Shared API call & Safe Clipboard Restoration ───────────────
 
+    def _foreground_hwnd(self) -> int:
+        try:
+            return int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        except Exception:
+            return 0
+
     def _enhance_and_paste(self, text: str, original: str | None = None) -> None:
         if original is None:
             try:
-                original = pyperclip.paste()
+                original = pyperclip.paste() or ""
             except Exception as exc:
                 log.warning(f"Could not backup clipboard: {exc}")
+
+        if len(text) > MAX_PROMPT_LENGTH:
+            log.warning(f"Selection exceeds {MAX_PROMPT_LENGTH} characters ({len(text)}); skipping request.")
+            with self._lock:
+                self._busy = False
+            self._flash_error()
+            return
 
         if pyautogui is None:
             log.error("pyautogui is unavailable; cannot paste enhanced prompt.")
@@ -392,6 +493,10 @@ class FloatingButton:
             self._flash_error()
             return
 
+        with self._lock:
+            active_posture = self.posture
+
+        initial_hwnd = self._foreground_hwnd()
         success = False
         try:
             headers = {"Authorization": f"Bearer {API_TOKEN}"} if API_TOKEN else {}
@@ -399,41 +504,52 @@ class FloatingButton:
                 API_URL,
                 json={
                     "prompt": text,
-                    "posture": self.posture,
+                    "posture": active_posture,
                     "mode": "fast",
                 },
-                timeout=60,
+                timeout=(5, 45),
                 headers=headers,
             )
             if resp.status_code == 200:
                 data = resp.json()
-                result = data.get("result", data.get("enhanced_prompt", "")).strip()
+                result = str(data.get("result", data.get("enhanced_prompt", ""))).strip()
                 if result:
                     pyperclip.copy(result)
                     time.sleep(0.1)
-                    pyautogui.hotkey("ctrl", "v")
-                    time.sleep(0.2)
+                    current_hwnd = self._foreground_hwnd()
+                    if initial_hwnd and current_hwnd and current_hwnd != initial_hwnd:
+                        log.info("Foreground window changed during enhancement; kept result on clipboard without auto-paste.")
+                    else:
+                        pyautogui.hotkey("ctrl", "v")
+                        time.sleep(0.2)
                     success = True
-                    log.info(f"Successfully enhanced and pasted prompt using posture {self.posture}.")
+                    log.info(f"Successfully enhanced prompt using posture {active_posture}.")
                 else:
                     log.error("API returned 200 with empty result.")
                     self._flash_error()
             else:
-                error_msg = resp.json().get("detail", resp.json().get("error", "Unknown error")) if resp.headers.get("content-type") == "application/json" else resp.text
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if "application/json" in ctype:
+                    payload = resp.json()
+                    error_msg = str(payload.get("detail", payload.get("error", "Request failed")))[:200]
+                else:
+                    error_msg = f"HTTP {resp.status_code} non-JSON response"
                 log.error(f"API error ({resp.status_code}): {error_msg}")
                 self._flash_error()
         except requests.exceptions.Timeout:
-            log.error("Enhancement timed out after 60s")
+            log.error("Enhancement timed out.")
             self._flash_error()
         except Exception as exc:
-            log.error(f"Enhancement error: {exc}")
+            log.error(f"Enhancement error: {type(exc).__name__}")
             self._flash_error()
         finally:
-            # Restore original clipboard only on failure so the user retains the enhanced result.
+            # Restore original clipboard only on failure and only if the user hasn't copied something newer.
             if not success and original:
                 try:
-                    time.sleep(0.1)
-                    pyperclip.copy(original)
+                    current_clip = pyperclip.paste() or ""
+                    if current_clip in ("", text):
+                        time.sleep(0.1)
+                        pyperclip.copy(original)
                 except Exception as exc:
                     log.warning(f"Could not restore clipboard: {exc}")
             with self._lock:

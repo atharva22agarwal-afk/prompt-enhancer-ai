@@ -1,0 +1,5 @@
+# Optional Windows floating desktop widget dependencies
+# Install in addition to requirements.txt: pip install -r requirements-widget.txt
+pyperclip>=1.8.2
+pyautogui>=0.9.54
+keyboard>=0.13.5

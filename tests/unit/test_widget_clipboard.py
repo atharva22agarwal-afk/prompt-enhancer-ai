@@ -21,10 +21,12 @@ def btn(monkeypatch):
     monkeypatch.setattr(widget, "pyautogui", MagicMock())
     monkeypatch.setattr(widget, "pyperclip", MagicMock())
     monkeypatch.setattr(widget, "requests", MagicMock())
+    monkeypatch.setattr(widget.time, "sleep", lambda _s: None)
+    mock_ctypes = MagicMock()
+    mock_ctypes.windll.user32.GetForegroundWindow.return_value = 100
+    monkeypatch.setattr(widget, "ctypes", mock_ctypes)
 
-    with patch("tkinter.Canvas"), patch(
-        "ctypes.windll.user32.GetWindowLongW"
-    ), patch("ctypes.windll.user32.SetWindowLongW"):
+    with patch("tkinter.Canvas"):
         root = MagicMock()
         root.winfo_screenwidth.return_value = 1920
         root.winfo_screenheight.return_value = 1080
@@ -56,7 +58,7 @@ def test_hotkey_backups_before_clear_and_restores_on_empty_selection(btn):
 def test_hotkey_restores_original_clipboard_when_api_fails(btn):
     btn._busy = False
     btn._lock = threading.Lock()
-    widget.pyperclip.paste.side_effect = ["old clipboard", "selected text"]
+    widget.pyperclip.paste.side_effect = ["old clipboard", "selected text", "selected text"]
     widget.pyperclip.copy.reset_mock()
     widget.pyautogui.reset_mock()
     widget.requests.post.side_effect = RuntimeError("network down")
@@ -115,7 +117,7 @@ def test_drag_requires_four_pixel_threshold(btn):
 def test_import_is_side_effect_free_headless():
     pid_file = os.path.join(REPO, ".pid")
     if os.path.exists(pid_file):
-        os.remove(pid_file)
+        pytest.skip("Live widget .pid exists; avoid mutating running state")
 
     env = os.environ.copy()
     env.pop("LOCALAPPDATA", None)
@@ -132,3 +134,23 @@ def test_import_is_side_effect_free_headless():
     assert result.returncode == 0, result.stderr
     assert "IMPORT_OK" in result.stdout
     assert not os.path.exists(pid_file)
+
+
+def test_overlong_selection_flashes_error_without_request(btn):
+    btn._enhance_and_paste("x" * (widget.MAX_PROMPT_LENGTH + 1), original="old")
+    widget.requests.post.assert_not_called()
+    btn._flash_error.assert_called_once()
+    assert btn._busy is False
+
+
+def test_json_error_with_charset_is_parsed(btn):
+    resp = MagicMock()
+    resp.status_code = 422
+    resp.headers = {"content-type": "application/json; charset=utf-8"}
+    resp.json.return_value = {"detail": "Too many skills"}
+    widget.requests.post.return_value = resp
+    widget.pyperclip.paste.return_value = "hello"
+
+    btn._enhance_and_paste("hello", original="hello")
+    btn._flash_error.assert_called_once()
+    assert btn._busy is False

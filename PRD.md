@@ -95,7 +95,7 @@ Provide an ultra-fast, local-first **Prompt Intelligence Engine** that:
 - **Output:** `{ "skills": SkillInfo[], "total": number }`.
 
 ### `GET /api/health`, `GET /health`, and `GET /v1/models` (FastAPI `:8000`)
-- **Health Output:** `{ "status": "ok", "service": "prompt-enhancer-engine", "port": number, "providers": string[], "skills_count": number }`.
+- **Health Output:** `{ "status": "ok", "service": "prompt-enhancer-engine", "port": number, "configured_providers": string[], "available_providers": string[], "last_provider": string, "last_degraded": boolean, "skills_count": number }`.
 - **Models Output (`/v1/models`):** OpenAI-compatible `{ "object": "list", "data": [{ "id": string, "object": "model", "owned_by": "prompt-enhancer-engine" }] }` for local port-8000 model scanners.
 
 ---
@@ -103,12 +103,11 @@ Provide an ultra-fast, local-first **Prompt Intelligence Engine** that:
 ## 5. Quality Gates & Roadmap
 
 ### Current Verification Gates
-- `py -m pytest evals/test_skills.py -v` (Skill discovery, multi-skill selectivity, `/api/skills`, `/health`, `/v1/models`, guardrails)
-- `py widget_test.py` (Desktop widget clipboard backup/restore and hotkey logic)
-- `cd prompt_local && npm run lint` (`tsc --noEmit`)
-- `cd prompt_local && npm test` (`vitest run`)
+- `python -m pytest -q` (Unit, integration security, skill registry, guardrails, cascade, and widget tests; live network benchmarks skipped by default)
+- `python -m ruff check .` (Targeted syntax/undefined-name lint gate)
+- `cd prompt_local && npm run lint && npm test && npm run build && npm audit --omit=dev` (Typegen, strict TypeScript, ESLint, Vitest BFF + hook tests, production build, and prod dependency audit)
 
 ### Planned Improvements (Backlog)
-1. **Unified System Prompt:** Share one prompt/skill contract between `engine/provider.py` and `prompt_local/src/app/api/enhance/route.ts`.
-2. **Provider Timeouts:** Increase the `1.5s` OpenAI-compatible client timeout.
-3. **Skill Precision Eval Matrix:** Expand `evals/` with 30+ labeled `(prompt -> expected_skills)` test cases including negative (`0 skills`) cases.
+1. **Cross-Platform Desktop Widget:** macOS/Linux tray/floating-widget equivalent alongside the existing Windows Tkinter widget.
+2. **Skill Precision Eval Matrix:** Expand `evals/` with 30+ labeled `(prompt -> expected_skills)` test cases including negative (`0 skills`) cases.
+3. **Pillow Security Tracking:** Remove the explicit `--ignore-vuln CVE-2026-137940` exception in `.github/workflows/ci.yml` once an upstream fixed release ships.

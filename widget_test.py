@@ -5,16 +5,18 @@ from unittest.mock import patch, MagicMock
 class TestWidgetLogic(unittest.TestCase):
     @patch("keyboard.add_hotkey")
     @patch("tkinter.Canvas")
-    @patch("ctypes.windll.user32.GetWindowLongW")
-    @patch("ctypes.windll.user32.SetWindowLongW")
-    def setUp(self, mock_set_style, mock_get_style, mock_canvas, mock_hotkey):
+    def setUp(self, mock_canvas, mock_hotkey):
+        import widget
         from widget import FloatingButton
-        self.mock_root = MagicMock()
-        self.mock_root.winfo_screenwidth.return_value = 1920
-        self.mock_root.winfo_screenheight.return_value = 1080
-        self.mock_root.frame.return_value = "0x1234"
-        
-        self.btn = FloatingButton(self.mock_root)
+
+        mock_ctypes = MagicMock()
+        mock_ctypes.windll.user32.GetForegroundWindow.return_value = 0
+        with patch.object(widget, "ctypes", mock_ctypes):
+            self.mock_root = MagicMock()
+            self.mock_root.winfo_screenwidth.return_value = 1920
+            self.mock_root.winfo_screenheight.return_value = 1080
+            self.mock_root.frame.return_value = "0x1234"
+            self.btn = FloatingButton(self.mock_root)
 
     def test_hotkey_process_returns_early_when_busy(self):
         self.btn._busy = True
@@ -47,7 +49,7 @@ class TestWidgetLogic(unittest.TestCase):
     def test_enhance_and_paste_restores_clipboard_on_failure(
         self, mock_post, mock_copy, mock_paste
     ):
-        mock_paste.return_value = "important user note"
+        mock_paste.side_effect = ["important user note", ""]
         mock_post.side_effect = Exception("Network down")
 
         self.btn._enhance_and_paste("raw test prompt")

@@ -8,7 +8,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)
-![Next.js](https://img.shields.io/badge/Next.js-16.3-000000?logo=next.js&logoColor=white)
+![Next.js](https://img.shields.io/badge/Next.js-16.5.3-000000?logo=next.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?logo=typescript&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
@@ -110,35 +110,42 @@ This branch fixes the issues found in the audit and closes the operational looph
 ## Quick Start (Zero-Struggle Setup)
 
 ### Prerequisites
-- **Windows 10 / 11** *(for `widget.py` global hotkey and `.bat` scripts; FastAPI + Next.js also run on macOS/Linux)*
-- **Python 3.11+** ([python.org](https://www.python.org/downloads/)) — make sure `py` / `python` is in PATH
-- **Node.js 20+** ([nodejs.org](https://nodejs.org/))
-- **A Gemini API Key** (free tier works): get one at [Google AI Studio](https://aistudio.google.com/apikey) *(or configure OpenAI / Anthropic / local Ollama)*
+- **Python 3.11+** ([python.org](https://www.python.org/downloads/))
+- **Node.js 22+** ([nodejs.org](https://nodejs.org/))
+- **At least one AI provider:** a free-tier [Google AI Studio](https://aistudio.google.com/apikey) Gemini key, OpenAI/Anthropic key, or local Ollama/FreeLLMAPI
+- **Platform support:**
+  - **Windows 10 / 11:** Full experience — Web UI, FastAPI Engine, **floating always-on-top widget (`Ctrl + Shift + E`)**, and double-click `START ENHANCER.bat` / `STOP ENHANCER.bat` launchers.
+  - **macOS / Linux:** Web UI + FastAPI Engine (run manually from terminal). The floating pill widget and `.bat` launchers are Windows-only.
 
 ### Step 1: Install Dependencies
-Open PowerShell or Command Prompt inside the project root:
+```bash
+# 1. Core Python engine
+python -m pip install -r requirements.txt
 
-```powershell
-# 1. Install Python packages (FastAPI, Instructor, Gemini SDK, BM25, FastEmbed, Widget)
-py -m pip install -r requirements.txt
+# 2. Optional: Windows floating desktop widget (Ctrl + Shift + E)
+python -m pip install -r requirements-widget.txt
 
-# 2. Install Web UI packages
+# 3. Web UI (prompt_local/)
 cd prompt_local
 npm install
 cd ..
 ```
+*(On Windows, you can substitute `py` for `python`.)*
 
-> **Note on FastEmbed:** On the first skill-matching query, `fastembed` downloads the lightweight `BAAI/bge-small-en-v1.5` ONNX model for CPU semantic matching. If you are offline or want BM25-only mode, set `FASTEMBED_DISABLED=1` in `.env.local`.
+> **Note on FastEmbed:** On the first skill-matching query, `fastembed` downloads the lightweight `BAAI/bge-small-en-v1.5` ONNX model for CPU semantic matching. To run offline in BM25-only mode, set `FASTEMBED_DISABLED=1` in `.env.local`.
 
 ### Step 2: Configure Environment Variables
-Copy the example env files to `.env.local`:
+Copy the root example file into `.env.local`:
 
-```powershell
+```bash
+# Windows (PowerShell / CMD)
 copy .env.example .env.local
-copy prompt_local\.env.example prompt_local\.env.local
+
+# macOS / Linux
+cp .env.example .env.local
 ```
 
-Open **both** `.env.local` and `prompt_local/.env.local` and paste your API key:
+Add at least one API key (e.g. `GEMINI_API_KEY`) in `.env.local`:
 
 ```ini
 API_PORT=8000
@@ -149,28 +156,28 @@ GEMINI_API_KEY=your_gemini_api_key_here
 ENHANCER_TEMPERATURE=0.4
 ```
 
-*(Never commit `.env.local`—it is automatically ignored by [`.gitignore`](.gitignore).)*
+> **Good to know:** You do **not** need to copy your LLM API keys into `prompt_local/.env.local`. All LLM calls run through the FastAPI backend. Only create `prompt_local/.env.local` (from `prompt_local/.env.example`) if you change `ENHANCER_API_BASE_URL` or enable the optional `ENHANCER_API_TOKEN`. *(Both `.env.local` files are ignored by [`.gitignore`](.gitignore).)*
 
 ### Step 3: Run the App
 
 **One-Click on Windows:**
-- Double-click **`START ENHANCER.bat`** (or run `START ENHANCER.bat` from terminal).
+- Double-click **`START ENHANCER.bat`** (runs validated `scripts/start.ps1`):
   - Starts **FastAPI Engine** at `http://127.0.0.1:8000`
-  - Starts **Next.js Web UI** at `http://localhost:3005`
-  - Launches **Floating Desktop Widget** (`Ctrl + Shift + E`)
-- Double-click **`STOP ENHANCER.bat`** to shut down all Prompt Enhancer processes cleanly.
+  - Starts **Next.js Web UI** at `http://127.0.0.1:3005` (prefers production build if present, otherwise dev)
+  - Launches the **Floating Desktop Widget** (`Ctrl + Shift + E`) with single-instance protection
+- Double-click **`STOP ENHANCER.bat`** (or right-click the floating pill → **Stop / Exit Enhancer**) to stop repo-owned processes cleanly.
 
-**Manual Startup (Any OS):**
-```powershell
+**Manual Startup (macOS / Linux / Windows):**
+```bash
 # Terminal 1 — FastAPI Engine
-py -m uvicorn server:app --host 127.0.0.1 --port 8000
+python -m uvicorn server:app --host 127.0.0.1 --port 8000
 
 # Terminal 2 — Next.js Web UI
 cd prompt_local
 npm run dev
 
-# Terminal 3 — Desktop Widget (Windows)
-py widget.py
+# Terminal 3 — Floating Desktop Widget (Windows only)
+python widget.py
 ```
 
 ---
@@ -178,11 +185,11 @@ py widget.py
 ## For AI Assistants (One-Shot Setup)
 
 If a user gives you this repository link and asks you to set it up or run it, read [`llms.txt`](llms.txt) for the full machine-readable manifest. Quick summary:
-1. Run `py -m pip install -r requirements.txt` and `cd prompt_local && npm install`.
-2. Create `.env.local` and `prompt_local/.env.local` from `.env.example` / `prompt_local/.env.example` and ask the user for `GEMINI_API_KEY`.
+1. Run `python -m pip install -r requirements.txt` (plus `-r requirements-widget.txt` on Windows) and `cd prompt_local && npm install`.
+2. Create root `.env.local` from `.env.example` and ask the user for `GEMINI_API_KEY` (or another provider key). Do **not** duplicate API keys into `prompt_local/.env.local`.
 3. Start services (`START ENHANCER.bat` on Windows, or `uvicorn` + `npm run dev` on macOS/Linux).
-4. Verify `GET http://127.0.0.1:8000/api/health` returns `200 OK` and `http://localhost:3005` returns `200 OK`.
-5. Run verification tests: `py -m pytest -q` (offline; live benchmarks are skipped), `py -m pytest -q -m network` (live golden runs when keys are configured), `py widget_test.py`, and `cd prompt_local && npm run lint && npm test`.
+4. Verify `GET http://127.0.0.1:8000/api/health` returns `200 OK` and `http://127.0.0.1:3005` returns `200 OK`.
+5. Run verification tests: `python -m pytest -q`, `python -m ruff check .`, and `cd prompt_local && npm run lint && npm test && npm run build && npm audit --omit=dev`.
 
 ---
 
@@ -241,19 +248,18 @@ npm run build
 
 ## Troubleshooting
 
-- **Widget pastes a generic template instead of smart AI output:** Check that `GEMINI_API_KEY` is set in `.env.local` and restart via `STOP ENHANCER.bat` → `START ENHANCER.bat`. Visit `http://127.0.0.1:8000/api/health` and confirm `"gemini"` appears in `"providers"`.
+- **Widget pastes a generic template instead of smart AI output:** Check that `GEMINI_API_KEY` (or another key) is set in root `.env.local` and restart via `STOP ENHANCER.bat` → `START ENHANCER.bat`. Visit `http://127.0.0.1:8000/api/health` and confirm `"gemini"` appears in `"available_providers"`.
 - **`Ctrl + Shift + E` doesn't copy text in an Admin window:** Run `START ENHANCER.bat` with matching privileges if you are highlighting text inside an elevated (Administrator) window.
 - **No `~/.gemini` skills found:** Totally fine—`SkillRegistry` still loads all core slash commands from [`skills.json`](skills.json) automatically.
-- **Widget logs:** Check `%LOCALAPPDATA%\PromptEnhancer\widget.log` for runtime diagnostics.
+- **Widget logs:** Check `%LOCALAPPDATA%\PromptEnhancer\widget.log` (rotating, UTF-8) for runtime diagnostics.
 
 ---
 
 ## Current Known Limitations (Honest Status)
 
-1. **`1.5s` timeout on OpenAI-compatible providers:** `engine/provider.py` sets `timeout=1.5` for `freellmapi`, `openai`, and `ollama`, which is tight for slower models.
-2. **Dual system prompts:** `server.py` / `engine/provider.py` and `prompt_local/src/app/api/enhance/route.ts` maintain separate system prompts.
-3. **Optional `anthropic` package:** `anthropic` is imported dynamically in `engine/provider.py` if `ANTHROPIC_API_KEY` is set, without being pinned in `requirements.txt`.
-4. **DeepEval placeholder:** `evals/test_benchmarks.py` constructs `LLMTestCase` objects without running a DeepEval scoring metric yet.
+1. **Windows-only floating widget & launchers:** `widget.py` (global hotkey, transparent always-on-top circle) and `START ENHANCER.bat` / `STOP ENHANCER.bat` (`scripts/start.ps1` / `stop.ps1`) target Windows. macOS and Linux users run the FastAPI Engine + Next.js Web Workbench from a terminal.
+2. **DeepEval placeholder:** `evals/test_benchmarks.py` uses a lightweight test-case stand-in by default to avoid a `click`/`fastembed` dependency conflict; DeepEval is an optional `[evals]` extra.
+3. **Pillow CI exception:** `pip-audit` explicitly ignores `CVE-2026-137940` on `Pillow 13.0.0` in `.github/workflows/ci.yml` because no upstream fixed release is available yet.
 
 ---
 

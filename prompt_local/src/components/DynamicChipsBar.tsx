@@ -7,6 +7,7 @@ interface DynamicChipsBarProps {
   chips?: DynamicChip[];
   posture: Posture;
   onSelectChip: (snippet: string) => void;
+  disabled?: boolean;
 }
 
 const DEFAULT_POSTURE_CHIPS: Record<Posture, DynamicChip[]> = {
@@ -27,7 +28,12 @@ const DEFAULT_POSTURE_CHIPS: Record<Posture, DynamicChip[]> = {
   ],
 };
 
-export function DynamicChipsBar({ chips, posture, onSelectChip }: DynamicChipsBarProps): React.JSX.Element {
+export function DynamicChipsBar({
+  chips,
+  posture,
+  onSelectChip,
+  disabled = false,
+}: DynamicChipsBarProps): React.JSX.Element {
   const activeChips = chips && chips.length > 0 ? chips : DEFAULT_POSTURE_CHIPS[posture];
   const isDynamic = Boolean(chips && chips.length > 0);
 
@@ -50,7 +56,8 @@ export function DynamicChipsBar({ chips, posture, onSelectChip }: DynamicChipsBa
             key={chip.label}
             type="button"
             onClick={(): void => onSelectChip(chip.prompt_snippet)}
-            className="text-xs bg-gray-100 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 border border-gray-200 text-gray-700 px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-left"
+            disabled={disabled}
+            className="text-xs bg-gray-100 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 border border-gray-200 text-gray-700 px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-left disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {chip.label}
           </button>

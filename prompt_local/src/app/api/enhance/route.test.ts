@@ -235,3 +235,94 @@ describe("BFF POST security headers", () => {
     expect((init.headers as Record<string, string>).origin).toBe("http://localhost:3005");
   });
 });
+
+describe("BFF proxy security and upstream failures", () => {
+  beforeEach(() => {
+    upstream.mockReset();
+    vi.stubGlobal("fetch", upstream);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env.ENHANCER_API_TOKEN;
+    delete process.env.ENHANCER_API_BASE_URL;
+  });
+
+  it("forwards ENHANCER_API_TOKEN to the upstream engine", async () => {
+    process.env.ENHANCER_API_TOKEN = "test-token";
+    upstream.mockResolvedValue(
+      new Response(JSON.stringify({ result: "ok", provider: "ollama" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "hello" }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+
+    const [, init] = upstream.mock.calls[0] as [string, RequestInit];
+    const headers = new Headers(init.headers as HeadersInit);
+    expect(headers.get("authorization")).toBe("Bearer test-token");
+  });
+
+  it("rejects a cross-site Sec-Fetch-Site header", async () => {
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: {
+        host: "localhost:3005",
+        "content-type": "application/json",
+        "sec-fetch-site": "cross-site",
+      },
+      body: JSON.stringify({ prompt: "hello" }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("returns 504 when the upstream exceeds its timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      upstream.mockImplementation(
+        (_url: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              const error = new Error("aborted");
+              error.name = "AbortError";
+              reject(error);
+            });
+          }),
+      );
+      const req = new Request("http://localhost:3005/api/enhance", {
+        method: "POST",
+        headers: { host: "localhost:3005", "content-type": "application/json" },
+        body: JSON.stringify({ prompt: "hello" }),
+      });
+      const pending = POST(req);
+      await vi.advanceTimersByTimeAsync(40_000);
+      await Promise.resolve();
+      await expect(pending).resolves.toMatchObject({ status: 504 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects an invalid ENHANCER_API_BASE_URL", async () => {
+    process.env.ENHANCER_API_BASE_URL = "ftp://127.0.0.1:8000";
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "hello" }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(502);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+});

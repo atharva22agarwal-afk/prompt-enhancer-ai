@@ -18,6 +18,8 @@ interface PromptInputProps {
   history: HistoryItem[];
   onToggleHistory: () => void;
   onSelectHistory: (item: HistoryItem) => void;
+  onClearHistory: () => void;
+  onCancel: () => void;
 }
 
 export function PromptInput({
@@ -32,9 +34,11 @@ export function PromptInput({
   history,
   onToggleHistory,
   onSelectHistory,
+  onClearHistory,
+  onCancel,
 }: PromptInputProps): React.JSX.Element {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.ctrlKey && e.key === "Enter" && !loading && prompt.trim()) {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !loading && prompt.trim()) {
       e.preventDefault();
       onSubmit();
     }
@@ -47,14 +51,25 @@ export function PromptInput({
           Raw Prompt
         </label>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={(): void => onToggleHistory()}
-            className="text-xs text-gray-500 hover:text-blue-600 flex items-center gap-1 cursor-pointer transition-colors"
-          >
-            <History className="w-3.5 h-3.5" />
-            <span>Recent ({historyCount})</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={(): void => onToggleHistory()}
+              className="text-xs text-gray-500 hover:text-blue-600 flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Recent ({historyCount})</span>
+            </button>
+            {historyCount > 0 && (
+              <button
+                type="button"
+                onClick={onClearHistory}
+                className="text-[10px] text-gray-400 hover:text-red-600 cursor-pointer"
+              >
+                Clear
+              </button>
+            )}
+          </div>
           <span className="text-xs text-gray-400">
             {prompt.length}/{MAX_PROMPT_LENGTH}
           </span>
@@ -94,25 +109,36 @@ export function PromptInput({
         </p>
       )}
 
-      <button
-        type="button"
-        onClick={(): void => onSubmit()}
-        disabled={loading || !prompt.trim()}
-        aria-busy={loading}
-        className="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-xl transition-all disabled:opacity-50 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed shadow-sm"
-      >
-        {loading ? (
-          <span className="flex items-center text-sm">
-            <span className="animate-spin mr-2">◌</span>
-            Optimizing Prompt...
-          </span>
-        ) : (
-          <span className="flex items-center text-sm">
-            <Sparkles className="w-4 h-4 mr-2" />
-            Enhance Prompt ({posture})
-          </span>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={(): void => onSubmit()}
+          disabled={loading || !prompt.trim()}
+          aria-busy={loading}
+          className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-xl transition-all disabled:opacity-50 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed shadow-sm"
+        >
+          {loading ? (
+            <span className="flex items-center text-sm">
+              <span className="animate-spin mr-2">◌</span>
+              Optimizing Prompt...
+            </span>
+          ) : (
+            <span className="flex items-center text-sm">
+              <Sparkles className="w-4 h-4 mr-2" />
+              Enhance Prompt ({posture})
+            </span>
+          )}
+        </button>
+        {loading && (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-3 rounded-xl border border-gray-200 text-xs text-gray-600 hover:bg-gray-50 cursor-pointer"
+          >
+            Cancel
+          </button>
         )}
-      </button>
+      </div>
     </div>
   );
 }

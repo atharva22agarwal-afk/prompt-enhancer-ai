@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "prompt-enhancer"
+version = "1.0.0"
+description = "Local-first prompt enhancement engine with a Next.js workbench and optional Windows desktop widget."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "instructor>=1.7.0",
+    "jsonref>=1.1.0",
+    "pydantic>=2.10.0",
+    "google-genai>=1.0.0",
+    "openai>=1.55.0",
+    "anthropic>=0.40.0",
+    "rank_bm25>=0.2.2",
+    "fastembed>=0.5.0",
+    "numpy>=1.26.0",
+    "requests>=2.31.0",
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+widget = [
+    "pyperclip>=1.8.2",
+    "pyautogui>=0.9.54",
+    "keyboard>=0.13.5",
+]
+dev = ["pytest>=8.3.0", "ruff>=0.8.0"]
+# DeepEval is intentionally optional: the default suite uses a lightweight
+# test-case stand-in so a click<->fastembed dependency conflict cannot break
+# `pip install -r requirements.txt`.
+evals = ["deepeval>=1.5.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["engine"]
+force-include = { "skills.json" = "skills.json" }
+
+[tool.hatch.build]
+include = [
+    "engine/**",
+    "server.py",
+    "widget.py",
+    "skills.json",
+    "requirements.txt",
+    "requirements-widget.txt",
+]

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useDeferredValue, useState } from "react";
 import { Sparkles, Copy, Check, FileText, SplitSquareHorizontal, Activity, Wrench, Zap, Palette } from "lucide-react";
 import type { ActiveTab, PostureConfig, TabConfig } from "../types/enhancer";
 import { usePromptEnhancer } from "../hooks/usePromptEnhancer";
@@ -24,12 +24,14 @@ const TABS: readonly TabConfig[] = [
 
 export default function Home(): React.JSX.Element {
   const {
-    prompt, setPrompt, enhanced, posture, setPosture, provider, degraded,
+    prompt, setPrompt, submittedPrompt, enhanced, posture, setPosture, provider, degraded,
     loading, error, copied, surgeryData, history, showHistory,
     availableSkills, selectedSkills, toggleHistory, toggleSkill, clearSelectedSkills,
-    handleEnhance, handleCopy, handleAddChip, selectHistoryItem,
+    handleEnhance, handleCopy, handleAddChip, selectHistoryItem, clearHistory, cancelEnhance,
+    skillsError,
   } = usePromptEnhancer();
   const [activeTab, setActiveTab] = useState<ActiveTab>("result");
+  const deferredSubmitted = useDeferredValue(submittedPrompt);
 
   return (
     <div className="min-h-screen bg-gray-50 text-gray-900 p-4 sm:p-8 font-sans">
@@ -44,6 +46,7 @@ export default function Home(): React.JSX.Element {
             {POSTURES.map((p: PostureConfig): React.JSX.Element => (
               <button
                 key={p.id} type="button" onClick={(): void => setPosture(p.id)}
+                aria-pressed={posture === p.id}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border cursor-pointer transition-all ${
                   posture === p.id ? "bg-blue-600 text-white border-blue-600 shadow-xs" : "bg-white text-gray-600 border-gray-200 hover:bg-gray-100"
                 }`}
@@ -56,7 +59,7 @@ export default function Home(): React.JSX.Element {
           {provider && (
             <div className="pt-0.5">
               <span className={`text-[11px] px-2.5 py-0.5 rounded-full font-medium ${degraded ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"}`}>
-                {degraded ? "FreeLLMAPI fallback" : `Served by ${provider}`} ({posture})
+                {`Served by ${provider}${degraded ? " (fallback)" : ""}`} ({posture})
               </span>
             </div>
           )}
@@ -68,6 +71,7 @@ export default function Home(): React.JSX.Element {
               prompt={prompt} onChange={setPrompt} onSubmit={(): void => { void handleEnhance(); }} loading={loading}
               error={error} posture={posture} historyCount={history.length} showHistory={showHistory}
               history={history} onToggleHistory={toggleHistory} onSelectHistory={selectHistoryItem}
+              onClearHistory={clearHistory} onCancel={cancelEnhance}
             />
             <SkillChipsBar
               skills={availableSkills}
@@ -75,7 +79,17 @@ export default function Home(): React.JSX.Element {
               onToggleSkill={toggleSkill}
               onClearSkills={clearSelectedSkills}
             />
-            <DynamicChipsBar chips={surgeryData?.clarifying_chips} posture={posture} onSelectChip={handleAddChip} />
+            {skillsError && (
+              <p role="alert" className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1.5">
+                {skillsError}
+              </p>
+            )}
+            <DynamicChipsBar
+              chips={surgeryData?.clarifying_chips}
+              posture={posture}
+              onSelectChip={handleAddChip}
+              disabled={loading}
+            />
           </div>
 
           <div className="bg-white p-5 rounded-2xl shadow-xs border border-gray-200 flex flex-col min-h-[420px]">
@@ -84,6 +98,7 @@ export default function Home(): React.JSX.Element {
                 {TABS.map((t: TabConfig): React.JSX.Element => (
                   <button
                     key={t.id} type="button" onClick={(): void => setActiveTab(t.id)}
+                    aria-pressed={activeTab === t.id}
                     className={`text-xs font-medium px-2.5 py-1 rounded-md transition-colors cursor-pointer flex items-center gap-1 ${
                       activeTab === t.id ? "bg-gray-100 text-gray-900 font-semibold" : "text-gray-500 hover:text-gray-900"
                     }`}
@@ -92,8 +107,18 @@ export default function Home(): React.JSX.Element {
                   </button>
                 ))}
               </div>
+              {loading && (
+                <button
+                  type="button"
+                  onClick={cancelEnhance}
+                  className="text-xs text-gray-500 hover:text-red-600 px-2 py-1 rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
               <button
                 type="button" onClick={handleCopy} disabled={!enhanced}
+                aria-label="Copy enhanced prompt"
                 className="text-gray-400 hover:text-gray-700 disabled:opacity-30 disabled:cursor-not-allowed p-1.5 rounded hover:bg-gray-100 cursor-pointer"
               >
                 {copied ? <span className="text-emerald-600 text-xs font-medium flex items-center"><Check className="w-4 h-4 mr-1" /> Copied!</span> : <Copy className="w-4 h-4" />}
@@ -112,8 +137,8 @@ export default function Home(): React.JSX.Element {
                   </div>
                 )
               )}
-              {activeTab === "diff" && <WordDiffViewer original={prompt} enhanced={enhanced} />}
-              {activeTab === "metrics" && <MetricsCard original={prompt} enhanced={enhanced} surgeryData={surgeryData} />}
+              {activeTab === "diff" && <WordDiffViewer original={deferredSubmitted} enhanced={enhanced} />}
+              {activeTab === "metrics" && <MetricsCard original={deferredSubmitted} enhanced={enhanced} surgeryData={surgeryData} />}
             </div>
           </div>
         </div>

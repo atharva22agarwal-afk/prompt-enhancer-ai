@@ -32,6 +32,7 @@ export interface SurgeryResponse {
   rationale: string;
   applied_skills?: string[];
   provider: string;
+  degraded?: boolean;
   posture: Posture;
 }
 

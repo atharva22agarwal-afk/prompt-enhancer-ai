@@ -1,150 +1,328 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { POST } from './route';
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { POST } from "./route";
+import { GET as skillsGET } from "../skills/route";
 
-vi.mock('ai', () => ({
-  generateText: vi.fn(),
-  streamText: vi.fn(),
-}));
+const upstream = vi.fn();
 
-vi.mock('@ai-sdk/google', () => ({
-  createGoogleGenerativeAI: vi.fn(() => vi.fn((model: string) => model)),
-}));
-
-describe('/api/enhance POST handler', () => {
+describe("BFF /api/enhance proxy", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    process.env.GEMINI_API_KEY = 'test_gemini_key';
-    process.env.FREELLMAPI_KEY = 'test_freellm_key';
-    process.env.FREELLMAPI_URL = 'http://127.0.0.1:3001/v1/chat/completions';
+    upstream.mockReset();
+    vi.stubGlobal("fetch", upstream);
   });
 
-  it('rejects non-localhost host headers with 403', async () => {
-    const req = new Request('http://example.com/api/enhance', {
-      method: 'POST',
-      headers: {
-        host: 'evil.com',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ prompt: 'test' }),
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("rejects non-localhost hosts without calling upstream", async () => {
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "evil.example", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "test" }),
     });
 
     const res = await POST(req);
     expect(res.status).toBe(403);
-    const data = await res.json();
-    expect(data.error).toBe('Forbidden');
+    expect(upstream).not.toHaveBeenCalled();
   });
 
-  it('rejects empty prompts with 400', async () => {
-    const req = new Request('http://localhost:3005/api/enhance', {
-      method: 'POST',
-      headers: {
-        host: 'localhost:3005',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ prompt: '   ' }),
+  it("proxies JSON to the Python engine and copies provider headers", async () => {
+    upstream.mockResolvedValue(
+      new Response(JSON.stringify({ result: "enhanced", provider: "ollama" }), {
+        status: 200,
+        headers: { "content-type": "application/json", "x-provider": "ollama" },
+      }),
+    );
+
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "hello", posture: "architect" }),
     });
 
     const res = await POST(req);
-    expect(res.status).toBe(400);
-    const data = await res.json();
-    expect(data.error).toBe('Missing prompt');
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-provider")).toBe("ollama");
+    await expect(res.json()).resolves.toMatchObject({ result: "enhanced", provider: "ollama" });
+
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const [url, init] = upstream.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8000/api/enhance");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBe(JSON.stringify({ prompt: "hello", posture: "architect" }));
   });
 
-  it('rejects prompts exceeding 4000 characters with 413', async () => {
-    const longPrompt = 'a'.repeat(4001);
-    const req = new Request('http://localhost:3005/api/enhance', {
-      method: 'POST',
-      headers: {
-        host: 'localhost:3005',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ prompt: longPrompt }),
+  it("passes upstream 413 responses through unchanged", async () => {
+    upstream.mockResolvedValue(
+      new Response(JSON.stringify({ detail: "Prompt too long (4001/4000 characters)" }), {
+        status: 413,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "a".repeat(4001) }),
     });
 
     const res = await POST(req);
     expect(res.status).toBe(413);
-    const data = await res.json();
-    expect(data.error).toContain('Prompt too long');
+    await expect(res.json()).resolves.toMatchObject({ detail: expect.stringContaining("Prompt too long") });
   });
 
-  it('returns 429 when rate limit is exceeded', async () => {
-    // Send 25 rapid requests with unique IP to test rate limiting
-    const ip = '10.0.0.99';
-    let lastStatus = 200;
+  it("returns 502 when the engine is unreachable", async () => {
+    upstream.mockRejectedValue(new Error("ECONNREFUSED"));
 
-    for (let i = 0; i < 22; i++) {
-      const req = new Request('http://localhost:3005/api/enhance', {
-        method: 'POST',
-        headers: {
-          host: 'localhost:3005',
-          'x-forwarded-for': ip,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({ prompt: '' }), // fast path rejected or rate limited
-      });
-      const res = await POST(req);
-      lastStatus = res.status;
-    }
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "hello" }),
+    });
 
-    expect(lastStatus).toBe(429);
+    const res = await POST(req);
+    expect(res.status).toBe(502);
+    await expect(res.json()).resolves.toMatchObject({ error: "Engine unavailable" });
   });
 
-  it('falls back to FreeLLMAPI when Gemini throws', async () => {
-    const { generateText } = await import('ai');
-    vi.mocked(generateText).mockRejectedValue(new Error('Gemini quota exhausted'));
-
-    // Mock global fetch for FreeLLMAPI router
-    const mockFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        choices: [{ message: { content: 'Fallback enhanced prompt' } }],
+  it("passes streaming bodies and provider headers through", async () => {
+    upstream.mockResolvedValue(
+      new Response("streamed chunk", {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8", "x-provider": "ollama" },
       }),
-    });
-    global.fetch = mockFetch as unknown as typeof fetch;
+    );
 
-    const req = new Request('http://localhost:3005/api/enhance', {
-      method: 'POST',
-      headers: {
-        host: 'localhost:3005',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({ prompt: 'Write a python script' }),
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "hello", stream: true }),
     });
 
     const res = await POST(req);
     expect(res.status).toBe(200);
-    const data = await res.json();
-    expect(data.result).toBe('Fallback enhanced prompt');
-    expect(data.provider).toBe('freellmapi');
-    expect(data.degraded).toBe(true);
+    expect(res.headers.get("content-type")).toContain("text/plain");
+    expect(res.headers.get("x-provider")).toBe("ollama");
+    await expect(res.text()).resolves.toBe("streamed chunk");
+  });
+});
+
+describe("BFF /api/skills proxy", () => {
+  beforeEach(() => {
+    upstream.mockReset();
+    vi.stubGlobal("fetch", upstream);
   });
 
-  it('supports streaming response when stream is true', async () => {
-    const { streamText } = await import('ai');
-    vi.mocked(streamText).mockReturnValue({
-      toTextStreamResponse: vi.fn(() =>
-        new Response('Streamed enhancement chunk', {
-          headers: {
-            'x-provider': 'gemini-flash-lite-latest',
-            'x-posture': 'razor',
-          },
-        }),
-      ),
-    } as unknown as ReturnType<typeof streamText>);
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
 
-    const req = new Request('http://localhost:3005/api/enhance', {
-      method: 'POST',
+  it("forwards the query string and upstream JSON", async () => {
+    upstream.mockResolvedValue(
+      new Response(JSON.stringify({ skills: [], total: 0 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const req = new Request("http://localhost:3005/api/skills?q=plan", {
+      method: "GET",
+      headers: { host: "localhost:3005" },
+    });
+
+    const res = await skillsGET(req);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({ total: 0 });
+
+    const [url] = upstream.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8000/api/skills?q=plan");
+  });
+
+  it("rejects unexpected /api/skills query parameters", async () => {
+    const req = new Request("http://localhost:3005/api/skills?debug=1", {
+      method: "GET",
+      headers: { host: "localhost:3005" },
+    });
+
+    const res = await skillsGET(req);
+    expect(res.status).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("rejects an over-long /api/skills q parameter", async () => {
+    const req = new Request(`http://localhost:3005/api/skills?q=${"a".repeat(129)}`, {
+      method: "GET",
+      headers: { host: "localhost:3005" },
+    });
+
+    const res = await skillsGET(req);
+    expect(res.status).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+});
+
+describe("BFF POST security headers", () => {
+  beforeEach(() => {
+    upstream.mockReset();
+    vi.stubGlobal("fetch", upstream);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("rejects non-JSON content types with 415", async () => {
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "text/plain" },
+      body: "hello",
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(415);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("rejects oversized bodies with 413 before upstream", async () => {
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "a".repeat(17 * 1024) }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(413);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("rejects disallowed origins with 403", async () => {
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
       headers: {
-        host: 'localhost:3005',
-        'content-type': 'application/json',
+        host: "localhost:3005",
+        "content-type": "application/json",
+        origin: "https://evil.example",
       },
-      body: JSON.stringify({ prompt: 'Create an api', posture: 'razor', stream: true }),
+      body: JSON.stringify({ prompt: "hello" }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("forwards allowed origins and accepts bracketed IPv6 hosts", async () => {
+    upstream.mockResolvedValue(
+      new Response(JSON.stringify({ result: "ok" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: {
+        host: "[::1]:3005",
+        "content-type": "application/json",
+        origin: "http://localhost:3005",
+      },
+      body: JSON.stringify({ prompt: "hello" }),
     });
 
     const res = await POST(req);
     expect(res.status).toBe(200);
-    expect(res.headers.get('x-posture')).toBe('razor');
-    const text = await res.text();
-    expect(text).toBe('Streamed enhancement chunk');
+    const [, init] = upstream.mock.calls[0] as [string, RequestInit];
+    expect((init.headers as Record<string, string>).origin).toBe("http://localhost:3005");
+  });
+});
+
+describe("BFF proxy security and upstream failures", () => {
+  beforeEach(() => {
+    upstream.mockReset();
+    vi.stubGlobal("fetch", upstream);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env.ENHANCER_API_TOKEN;
+    delete process.env.ENHANCER_API_BASE_URL;
+  });
+
+  it("forwards ENHANCER_API_TOKEN to the upstream engine", async () => {
+    process.env.ENHANCER_API_TOKEN = "test-token";
+    upstream.mockResolvedValue(
+      new Response(JSON.stringify({ result: "ok", provider: "ollama" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "hello" }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+
+    const [, init] = upstream.mock.calls[0] as [string, RequestInit];
+    const headers = new Headers(init.headers as HeadersInit);
+    expect(headers.get("authorization")).toBe("Bearer test-token");
+  });
+
+  it("rejects a cross-site Sec-Fetch-Site header", async () => {
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: {
+        host: "localhost:3005",
+        "content-type": "application/json",
+        "sec-fetch-site": "cross-site",
+      },
+      body: JSON.stringify({ prompt: "hello" }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("returns 504 when the upstream exceeds its timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      upstream.mockImplementation(
+        (_url: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              const error = new Error("aborted");
+              error.name = "AbortError";
+              reject(error);
+            });
+          }),
+      );
+      const req = new Request("http://localhost:3005/api/enhance", {
+        method: "POST",
+        headers: { host: "localhost:3005", "content-type": "application/json" },
+        body: JSON.stringify({ prompt: "hello" }),
+      });
+      const pending = POST(req);
+      await vi.advanceTimersByTimeAsync(40_000);
+      await Promise.resolve();
+      await expect(pending).resolves.toMatchObject({ status: 504 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects an invalid ENHANCER_API_BASE_URL", async () => {
+    process.env.ENHANCER_API_BASE_URL = "ftp://127.0.0.1:8000";
+    const req = new Request("http://localhost:3005/api/enhance", {
+      method: "POST",
+      headers: { host: "localhost:3005", "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "hello" }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(502);
+    expect(upstream).not.toHaveBeenCalled();
   });
 });

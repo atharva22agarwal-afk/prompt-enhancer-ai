@@ -18,6 +18,16 @@ out/
 .turbo/
 **/coverage/
 
+# Python build, lint & coverage artifacts
+build/
+dist/
+*.egg-info/
+.eggs/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
 # Test caches & offline eval artifacts
 .pytest_cache/
 **/.pytest_cache/
@@ -32,11 +42,19 @@ out/
 **/.env.*
 !**/.env.example
 *.pem
+*.key
+*.pfx
+*.p12
+*.crt
+credentials.json
+service-account*.json
+.npmrc
+secrets.*
 
 # Runtime & PIDs
 .pid
+*.pid
 *.log
-%LOCALAPPDATA%/PromptEnhancer/
 
 # OS files
 Thumbs.db

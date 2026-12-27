@@ -64,10 +64,11 @@ Provide an ultra-fast, local-first **Prompt Intelligence Engine** that:
 - **Manual Override:** Any `selected_skills` passed in `EnhanceRequest` MUST be included.
 
 ### FR-4: Guardrails & Security
-- Wrap raw user input in `<user_input>...</user_input>` XML boundary tags (`wrap_input_boundary`) to prevent prompt injection inside user text from hijacking the enhancer.
+- Wrap raw user input in per-request nonce-delimited `<pe_…>…</pe_…>` XML boundary tags (`wrap_input_boundary_with_nonce`) so user text cannot spoof a fixed `<user_input>` block; this prevents prompt injection inside user text from hijacking the enhancer.
 - Strip conversational preambles/postambles (`strip_anti_chatter`, `AntiChatterStreamFilter`).
 - Validate leading slash commands on enhanced prompts (`validate_leading_skills`): unwraps accidental parentheses, strips any hallucinated `/command` not present in `SkillRegistry`, and caps auto-injected commands at 3.
 - Next.js `/api/enhance` restricts `Host` to `localhost` / `127.0.0.1` and enforces an in-memory sliding-window rate limit (`20` requests per `60s` per IP in `ratelimit.ts`).
+- The FastAPI server rejects prompts longer than 4,000 characters with `413`, rejects explicit skill lists longer than 3 with `422`, and requires loopback/allowed `Host` headers (or `ENHANCER_TESTING=1`) with optional bearer auth. Unknown selected skill IDs also return `422`; the HTTP layer caps request bodies at 64 KB and adds security headers, `x-request-id`, and a safe 500 envelope.
 
 ### FR-5: Multi-Provider Cascade & Graceful Degradation
 - Python backend (`engine/provider.py`) cascades in priority order starting from `DEFAULT_PROVIDER`: `gemini` → `freellmapi` → `openai` → `anthropic` → `ollama` → deterministic offline template.
@@ -94,7 +95,7 @@ Provide an ultra-fast, local-first **Prompt Intelligence Engine** that:
 - **Output:** `{ "skills": SkillInfo[], "total": number }`.
 
 ### `GET /api/health`, `GET /health`, and `GET /v1/models` (FastAPI `:8000`)
-- **Health Output:** `{ "status": "ok", "service": "prompt-enhancer-engine", "port": number, "providers": string[], "skills_count": number }`.
+- **Health Output:** `{ "status": "ok", "service": "prompt-enhancer-engine", "port": number, "configured_providers": string[], "available_providers": string[], "last_provider": string, "last_degraded": boolean, "skills_count": number }`.
 - **Models Output (`/v1/models`):** OpenAI-compatible `{ "object": "list", "data": [{ "id": string, "object": "model", "owned_by": "prompt-enhancer-engine" }] }` for local port-8000 model scanners.
 
 ---
@@ -102,12 +103,11 @@ Provide an ultra-fast, local-first **Prompt Intelligence Engine** that:
 ## 5. Quality Gates & Roadmap
 
 ### Current Verification Gates
-- `py -m pytest evals/test_skills.py -v` (Skill discovery, multi-skill selectivity, `/api/skills`, `/health`, `/v1/models`, guardrails)
-- `py widget_test.py` (Desktop widget clipboard backup/restore and hotkey logic)
-- `cd prompt_local && npm run lint` (`tsc --noEmit`)
-- `cd prompt_local && npm test` (`vitest run`)
+- `python -m pytest -q` (Unit, integration security, skill registry, guardrails, cascade, and widget tests; live network benchmarks skipped by default)
+- `python -m ruff check .` (Targeted syntax/undefined-name lint gate)
+- `cd prompt_local && npm run lint && npm test && npm run build && npm audit --omit=dev` (Typegen, strict TypeScript, ESLint, Vitest BFF + hook tests, production build, and prod dependency audit)
 
 ### Planned Improvements (Backlog)
-1. **Unified System Prompt:** Share one prompt/skill contract between `engine/provider.py` and `prompt_local/src/app/api/enhance/route.ts`.
-2. **Fix Provider Reporting & Timeouts:** Report `"offline-deterministic"` accurately in `enhance_fast_sync` when offline fallback triggers, and increase the `1.5s` OpenAI-compatible client timeout.
-3. **Skill Precision Eval Matrix:** Expand `evals/` with 30+ labeled `(prompt -> expected_skills)` test cases including negative (`0 skills`) cases.
+1. **Cross-Platform Desktop Widget:** macOS/Linux tray/floating-widget equivalent alongside the existing Windows Tkinter widget.
+2. **Skill Precision Eval Matrix:** Expand `evals/` with 30+ labeled `(prompt -> expected_skills)` test cases including negative (`0 skills`) cases.
+3. **Pillow Security Tracking:** Remove the explicit `--ignore-vuln CVE-2026-137940` exception in `.github/workflows/ci.yml` once an upstream fixed release ships.

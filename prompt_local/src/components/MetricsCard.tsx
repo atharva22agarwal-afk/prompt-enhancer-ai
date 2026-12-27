@@ -21,15 +21,17 @@ export function MetricsCard({ original, enhanced, surgeryData }: MetricsCardProp
     const inWords = original.trim() ? original.trim().split(/\s+/).filter(Boolean).length : 0;
     const outWords = enhanced.trim() ? enhanced.trim().split(/\s+/).filter(Boolean).length : 0;
     const delta = outWords - inWords;
-    const ratio = inWords > 0 && outWords > 0 ? (outWords / inWords).toFixed(2) : "1.00";
+    const rawRatio = inWords > 0 && outWords > 0 ? outWords / inWords : 1;
+    const ratio = Number.isFinite(rawRatio) ? rawRatio.toFixed(2) : "1.00";
     return { inputWords: inWords, outputWords: outWords, wordDelta: delta, expansionRatio: ratio };
   }, [original, enhanced]);
 
   const domain = surgeryData?.intent?.domain ?? "—";
   const reasoningDemand = surgeryData?.intent?.reasoning_demand ?? "—";
+  const rawClarity = surgeryData?.intent?.clarity_score;
   const clarityScore =
-    surgeryData?.intent?.clarity_score !== undefined
-      ? `${Math.round(surgeryData.intent.clarity_score * 100)}%`
+    typeof rawClarity === "number" && Number.isFinite(rawClarity)
+      ? `${Math.round(rawClarity * 100)}%`
       : "—";
 
   return (

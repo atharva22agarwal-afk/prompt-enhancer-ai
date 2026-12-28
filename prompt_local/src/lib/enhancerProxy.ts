@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { allowed } from "@/lib/ratelimit";
 
 const UPSTREAM_TIMEOUT_MS = 40_000;
-const MAX_BODY_BYTES = 16 * 1024;
+const MAX_BODY_BYTES = 64 * 1024;
 const TRUSTED_PROXY = process.env.ENHANCER_TRUSTED_PROXY === "1";
 const ALLOWED_ORIGINS = new Set([
   "http://localhost:3005",
@@ -60,6 +60,61 @@ function jsonError(message: string, status: number, extra?: HeadersInit): NextRe
   return NextResponse.json({ error: message }, { status, headers: extra });
 }
 
+class RequestBodyError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "RequestBodyError";
+  }
+}
+
+export async function readBoundedBody(req: Request, limit: number): Promise<string> {
+  const rawLength = req.headers.get("content-length");
+  if (rawLength !== null) {
+    const trimmed = rawLength.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      throw new RequestBodyError("Invalid Content-Length header.", 400);
+    }
+    if (Number(trimmed) > limit) {
+      throw new RequestBodyError("Request body too large", 413);
+    }
+  }
+
+  if (!req.body) return "";
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancellation failures; the 413 is the important part.
+        }
+        throw new RequestBodyError("Request body too large", 413);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8").decode(merged);
+}
+
 export async function proxyUpstream(
   path: string,
   req: Request,
@@ -92,15 +147,14 @@ export async function proxyUpstream(
       return jsonError("Forbidden", 403);
     }
 
-    const declaredLength = Number(req.headers.get("content-length") ?? "0");
-    if (declaredLength > MAX_BODY_BYTES) {
-      return jsonError("Request body too large", 413);
-    }
-
-    body = await req.text();
-    if (new TextEncoder().encode(body).length > MAX_BODY_BYTES) {
-      return jsonError("Request body too large", 413);
-    }
+    try {
+          body = await readBoundedBody(req, MAX_BODY_BYTES);
+        } catch (error) {
+          if (error instanceof RequestBodyError) {
+            return jsonError(error.message, error.status);
+          }
+          throw error;
+        }
   }
 
   const base = resolveBaseUrl();

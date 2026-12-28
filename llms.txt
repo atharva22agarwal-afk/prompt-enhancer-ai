@@ -1,61 +1,81 @@
 # Prompt Enhancer — AI Agent Setup & Reference Manifest
 
-> Purpose: Give any AI coding assistant (Claude, ChatGPT, Antigravity, Cursor, Codex) everything needed to install, configure, run, and verify this repository for a user without guessing.
+> Purpose: Give any AI coding assistant everything needed to install, configure, run, and verify this repository without guessing.
 
 ## 1. Repository Summary
-Prompt Enhancer is a local-first Windows desktop + web prompt engineering tool:
-- **FastAPI Intelligence Engine** (`server.py`, port `8000`): Exposes `/health`, `/api/health`, `/v1/models`, `/api/skills`, and `/api/enhance` (`fast` sync/stream + `surgery` structured JSON via `instructor`).
-- **Hybrid Skill Registry** (`engine/skills.py`, `skills.json`): Auto-discovers `SKILL.md` skills from `~/.gemini` + `skills.json`, ranks them with `rank_bm25` + `fastembed` (`BAAI/bge-small-en-v1.5`) via Reciprocal Rank Fusion, and injects 0, 1, or up to 3 bare slash commands (e.g. `/plan /multiagent`) only when required.
-- **Guardrails** (`engine/guardrails.py`): nonce-delimited `<pe_…>` prompt-injection boundaries, anti-chatter stripping, and leading slash-command validation against `SkillRegistry`. Selected skills are validated/deduplicated and filtered against known commands; unknown IDs return HTTP 422.
-- **Floating Desktop Widget** (`widget.py`): Tkinter always-on-top circle with global `Ctrl+Shift+E` hotkey to copy highlighted text, call `http://127.0.0.1:8000/api/enhance`, and paste the enhanced prompt back.
-- **Next.js Web Workbench** (`prompt_local/`, port `3005`): Next.js 16 + React 19 + Tailwind CSS v4 UI with posture selector, searchable skill pills, dynamic clarifying chips, word-level diff viewer, intent/clarity metrics, and streaming `/api/enhance` fallback.
+
+Prompt Enhancer is a local-first desktop + web prompt engineering tool:
+
+- **FastAPI Intelligence Engine** (`server.py`, default port `8000`): `/health`, `/api/health`, `/v1/models`, `/api/skills`, and `/api/enhance` (`fast` sync/stream + `surgery` structured JSON via Instructor).
+- **Hybrid Skill Registry** (`engine/skills.py`, `skills.json`): auto-discovers `SKILL.md` skills from `~/.gemini`, ranks with BM25/fastembed, and injects up to 3 bare slash commands on the first line when required.
+- **Guardrails** (`engine/guardrails.py`): per-request nonce-delimited prompt-injection boundaries, anti-chatter stripping, and leading slash-command validation.
+- **Floating Desktop Widget** (`widget.py`): Tkinter always-on-top circle with `Ctrl+Shift+E` to copy highlighted text, call the local API, and paste the enhanced prompt.
+- **Next.js Web Workbench** (`prompt_local/`, default port `3005`): Next.js 16 + React 19 + Tailwind v4 UI with posture selection, skill pills, clarifying chips, word diff, metrics, and a BFF proxy.
 
 ## 2. Prerequisites
-- OS: Windows 10/11 (required for `widget.py` global hotkey and `.bat` scripts; FastAPI + Next.js also run cross-platform).
-- Python: `3.11+` (tested on `3.14.3`)
-- Node.js: `20+` and `npm`
-- At least one AI provider credential (recommended: `GEMINI_API_KEY` from Google AI Studio; optional: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, local `Ollama` on `:11434`, or `FreeLLMAPI` on `:3001`). Without any live provider, the engine still runs using its deterministic offline fallback.
 
-## 3. Exact Setup Steps for an AI Assistant
+- OS: Windows 10/11 for the global hotkey/widget and `.bat` launchers; FastAPI + Next.js also run on macOS/Linux.
+- Python: `3.11+` (tested on 3.14).
+- Node.js: `22+` and npm.
+- At least one provider credential, or use local Ollama/FreeLLMAPI. Without a live provider the engine uses a deterministic offline fallback.
+
+## 3. Exact Setup Steps
+
 ```powershell
-# 1. Install Python dependencies
+# 1. Python dependencies
 py -m pip install -r requirements.txt
 
-# 2. Install Web UI dependencies
+# 2. Web UI dependencies
 cd prompt_local
 npm install
 cd ..
 
-# 3. Create environment files (ask user for their GEMINI_API_KEY)
+# 3. Create the root env file and fill in provider keys
 copy .env.example .env.local
-copy prompt_local\.env.example prompt_local\.env.local
 ```
-Populate `GEMINI_API_KEY=...` in both `.env.local` and `prompt_local/.env.local`.
 
-## 4. Start, Stop & Verify Commands
-- **Start all services (Windows):** `START ENHANCER.bat`
-- **Stop all services (Windows):** `STOP ENHANCER.bat`
-- **Manual backend start (cross-platform):** `py -m uvicorn server:app --host 127.0.0.1 --port 8000`
-- **Manual web UI start (cross-platform):** `cd prompt_local && npm run dev`
-- **Health check:** `GET http://127.0.0.1:8000/api/health` -> expects `200 OK` with `providers` and `skills_count`.
-- **Automated tests (offline by default; live benchmarks are skipped):**
-  - `py -m pytest -q`
-  - `py -m pytest -q -m network` (requires provider credentials; 17 live golden/integration tests)
-  - `py widget_test.py`
+Put `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or local provider settings in the **root** `.env.local` only. The Next.js app does not need LLM keys; it only needs `ENHANCER_API_BASE_URL` (default `http://127.0.0.1:8000`) and an optional `ENHANCER_API_TOKEN`.
+
+## 4. Start, Stop & Verify
+
+- Start all: `START ENHANCER.bat`
+- Stop all: `STOP ENHANCER.bat`
+- Backend only (cross-platform): `python -m uvicorn server:app --host 127.0.0.1 --port 8000`
+- Web only (cross-platform): `cd prompt_local && npm run dev`
+- Health: `GET http://127.0.0.1:8000/api/health` returns `status: ok`, `configured_providers`, `available_providers`, `last_provider`, `last_degraded`, and `skills_count`.
+- Tests (offline by default; live benchmarks are skipped):
+  - `python -m pytest -q`
+  - `python -m pytest -q -m network` (requires provider credentials)
+  - `python widget_test.py`
   - `cd prompt_local && npm run lint && npm test && npm run build`
-- **Packaging:** `py -m pip install -r requirements.txt` (no DeepEval), or `py -m pip install -e .` / build a wheel with `pyproject.toml` (includes `engine/` and `skills.json`).
+- Packaging: `python -m pip install -r requirements.txt`, or `python -m pip install -e .` / build a wheel with `pyproject.toml`.
 
-## 5. Key Environment Variables (`.env.local`)
-- `API_PORT=8000`
-- `WEB_PORT=3005`
+## 5. Key Environment Variables
+
+Root `.env.local`:
+
+- `API_PORT=8000`, `WEB_PORT=3005`
 - `DEFAULT_PROVIDER=gemini` (`gemini | openai | anthropic | ollama | freellmapi`)
-- `GEMINI_API_KEY=` (required for Gemini)
-- `GEMINI_MODEL=gemini-3.5-flash-lite` (optional override)
-- `OPENAI_API_KEY=` (optional)
-- `ANTHROPIC_API_KEY=` (optional)
-- `OLLAMA_BASE_URL=http://127.0.0.1:11434/v1` (optional)
-- `FREELLMAPI_URL=http://127.0.0.1:3001/v1/chat/completions` (optional)
-- `FREELLMAPI_KEY=` (optional)
+- `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` (optional; at least one provider or local backend)
+- `OLLAMA_BASE_URL=http://127.0.0.1:11434/v1` (set `""` to disable)
+- `FREELLMAPI_URL=http://127.0.0.1:3001/v1/chat/completions` (set `""` to disable)
+- `FASTEMBED_DISABLED=0` (`1` disables ONNX download and uses BM25-only)
 - `ENHANCER_TEMPERATURE=0.4`
-- `FASTEMBED_DISABLED=0` (`1` disables ONNX model download and uses BM25-only)
-- `NEXT_PUBLIC_API_PORT=8000` (in `prompt_local/.env.local`)
+- `ENHANCER_SURGERY_TIMEOUT_S=20.0`
+- `ENHANCER_TOTAL_BUDGET_S=35.0` (per-request cascade budget)
+- `ENHANCER_RELOAD=0` (enable uvicorn reload only when `1`)
+- `ENHANCER_API_TOKEN=` (optional; keep loopback/Host/Origin protections enabled)
+- `START_FREELLMAPI=0` (opt-in sibling router launch; when `1`, the token is not inherited)
+
+BFF `prompt_local/.env.local`:
+
+- `ENHANCER_API_BASE_URL=http://127.0.0.1:8000`
+- `ENHANCER_API_TOKEN=` (optional, must match the backend token)
+- `ENABLE_HSTS=true` only when serving over HTTPS
+
+## 6. Security Notes
+
+- Both services bind to `127.0.0.1` by default. Keep `ENHANCER_API_TOKEN` optional unless you expose the engine beyond loopback.
+- The BFF validates `Host`, `Origin`/`Sec-Fetch-Site`, JSON content type, and a bounded request body before proxying.
+- The widget never clears a clipboard containing non-text data (images/files/RTF) and restores the original text only when it is safe to do so.
+- Do not commit `.env.local` or `prompt_local/.env.local`; both are git-ignored.

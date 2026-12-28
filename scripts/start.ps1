@@ -5,7 +5,10 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $EnvFile = Join-Path $RepoRoot ".env"
 $EnvLocalFile = Join-Path $RepoRoot ".env.local"
 $WebDir = Join-Path $RepoRoot "prompt_local"
-$PidFile = Join-Path $RepoRoot ".pid"
+$ApiPidFile = Join-Path $RepoRoot ".api.pid"
+$WebPidFile = Join-Path $RepoRoot ".web.pid"
+$WidgetPidFile = Join-Path $RepoRoot ".widget.pid"
+$FreeLlmPidFile = Join-Path $RepoRoot ".freellmapi.pid"
 
 function Read-DotEnv([string]$Path) {
     $map = @{}
@@ -41,14 +44,27 @@ function Wait-HttpHealth([string]$Url, [int]$TimeoutSeconds = 25) {
     while ((Get-Date) -lt $deadline) {
         try {
             $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2
-            if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 500) {
-                return $true
+            if ($resp.StatusCode -eq 200) {
+                $payload = $resp.Content | ConvertFrom-Json -ErrorAction Stop
+                if ($payload.service) {
+                    return $true
+                }
             }
         } catch {
             Start-Sleep -Milliseconds 500
         }
     }
     return $false
+}
+
+function Write-PidFile([string]$Path, [int]$ProcessId) {
+    Set-Content -Path $Path -Value $ProcessId -Encoding ASCII
+}
+
+function Test-RepoProcess([string]$CommandLine, [string]$Marker) {
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $false }
+    return $CommandLine.IndexOf($RepoRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+           $CommandLine.IndexOf($Marker, [StringComparison]::OrdinalIgnoreCase) -ge 0
 }
 
 $envMap = Read-DotEnv $EnvFile
@@ -77,19 +93,34 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 
 Write-Host "Starting Prompt Enhancer..."
 
-# Optional FreeLLMAPI router on port 3001
-$freeLlmPath = if ($envMap.ContainsKey("FREELLMAPI_PATH") -and $envMap["FREELLMAPI_PATH"]) { $envMap["FREELLMAPI_PATH"] } elseif ($env:FREELLMAPI_PATH) { $env:FREELLMAPI_PATH } else { Join-Path $RepoRoot "..\freellmapi" }
-if (-not (Test-PortListening 3001) -and (Test-Path (Join-Path $freeLlmPath "server\dist\index.js"))) {
-    Write-Host "Starting optional FreeLLMAPI router on port 3001..."
-    Start-Process -FilePath "node" -ArgumentList @("server/dist/index.js") -WorkingDirectory $freeLlmPath -WindowStyle Minimized | Out-Null
+# Optional FreeLLMAPI router: opt-in only, never inherits the API token.
+$startFreeLlm = ($env:START_FREELLMAPI -eq "1") -or ($envMap["START_FREELLMAPI"] -eq "1")
+if ($startFreeLlm) {
+    $freeLlmPath = if ($envMap.ContainsKey("FREELLMAPI_PATH") -and $envMap["FREELLMAPI_PATH"]) { $envMap["FREELLMAPI_PATH"] } elseif ($env:FREELLMAPI_PATH) { $env:FREELLMAPI_PATH } else { Join-Path $RepoRoot "..\freellmapi" }
+    if (Test-Path (Join-Path $freeLlmPath "server\dist\index.js")) {
+        if (-not (Test-PortListening 3001)) {
+            Write-Host "Starting optional FreeLLMAPI router on port 3001..."
+            $childEnv = @{ ENHANCER_API_TOKEN = "" }
+            try {
+                $freeProc = Start-Process -FilePath "node" -ArgumentList @("server/dist/index.js") -WorkingDirectory $freeLlmPath -WindowStyle Minimized -Environment $childEnv -PassThru
+                Set-Content -Path $FreeLlmPidFile -Value $freeProc.Id -Encoding ASCII
+            } catch {
+                Write-Warning "Could not clear ENHANCER_API_TOKEN for FreeLLMAPI; not launching it. Set START_FREELLMAPI=0 and start it manually."
+                exit 1
+            }
+        }
+    } else {
+        Write-Warning "START_FREELLMAPI=1 but no freellmapi server was found at $freeLlmPath; skipping."
+    }
 }
 
 # 1. FastAPI engine
 if (-not (Test-PortListening $apiPort)) {
     Write-Host "Starting FastAPI Engine on http://127.0.0.1:$apiPort ..."
-    Start-Process -FilePath $pythonExe -ArgumentList @("-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", "$apiPort") -WorkingDirectory $RepoRoot -WindowStyle Minimized | Out-Null
+    $apiProc = Start-Process -FilePath $pythonExe -ArgumentList @("-m", "uvicorn", "--app-dir", $RepoRoot, "server:app", "--host", "127.0.0.1", "--port", "$apiPort") -WorkingDirectory $RepoRoot -WindowStyle Minimized -PassThru
+    Write-PidFile $ApiPidFile $apiProc.Id
     if (-not (Wait-HttpHealth "http://127.0.0.1:$apiPort/api/health" 25)) {
-        Write-Warning "FastAPI Engine did not respond on /api/health within 25s. Check the minimized window for errors."
+        throw "FastAPI Engine did not become healthy on /api/health within 25s."
     }
 } else {
     Write-Host "FastAPI Engine already listening on port $apiPort."
@@ -100,33 +131,36 @@ if (-not (Test-PortListening $webPort)) {
     $hasBuild = Test-Path (Join-Path $WebDir ".next\BUILD_ID")
     $nextMode = if ($hasBuild) { "start" } else { "dev" }
     Write-Host "Starting Next.js Web UI ($nextMode) on http://127.0.0.1:$webPort ..."
-    $nextArgs = @("node_modules\next\dist\bin\next", $nextMode, "-H", "127.0.0.1", "-p", "$webPort")
+    $nextArgs = @(Join-Path $WebDir "node_modules\next\dist\bin\next", $nextMode, "-H", "127.0.0.1", "-p", "$webPort")
     if (-not (Test-Path (Join-Path $WebDir $nextArgs[0]))) {
         throw "prompt_local dependencies missing. Run: cd prompt_local && npm install"
     }
-    Start-Process -FilePath "node" -ArgumentList $nextArgs -WorkingDirectory $WebDir -WindowStyle Minimized | Out-Null
+    $webProc = Start-Process -FilePath "node" -ArgumentList $nextArgs -WorkingDirectory $WebDir -WindowStyle Minimized -PassThru
+    Write-PidFile $WebPidFile $webProc.Id
     if (-not (Wait-HttpHealth "http://127.0.0.1:$webPort/api/health" 25)) {
-        Write-Warning "Web UI did not respond on /api/health within 25s. Check the minimized window for errors."
+        throw "Web UI did not become healthy on /api/health within 25s."
     }
 } else {
     Write-Host "Web UI already listening on port $webPort."
 }
 
-# 3. Floating desktop widget (single-instance check via .pid)
+# 3. Floating desktop widget (single-instance check via .widget.pid)
 $widgetRunning = $false
-if (Test-Path $PidFile) {
+if (Test-Path $WidgetPidFile) {
     $existingPid = 0
-    $rawPid = (Get-Content -Path $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    $rawPid = (Get-Content -Path $WidgetPidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
     if ($rawPid -and [int]::TryParse($rawPid.Trim(), [ref]$existingPid)) {
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $existingPid" -ErrorAction SilentlyContinue
-        if ($proc -and $proc.CommandLine -like "*widget.py*") {
+        if ($proc -and (Test-RepoProcess ([string]$proc.CommandLine) "widget.py")) {
             $widgetRunning = $true
         }
     }
 }
 if (-not $widgetRunning) {
     Write-Host "Launching floating desktop widget..."
-    Start-Process -FilePath $pythonwExe -ArgumentList @((Join-Path $RepoRoot "widget.py")) -WorkingDirectory $RepoRoot | Out-Null
+    $widgetPath = Join-Path $RepoRoot "widget.py"
+    $widgetProc = Start-Process -FilePath $pythonwExe -ArgumentList @('"' + $widgetPath + '"') -WorkingDirectory $RepoRoot -PassThru
+    Write-PidFile $WidgetPidFile $widgetProc.Id
 } else {
     Write-Host "Floating desktop widget is already running."
 }
@@ -138,4 +172,3 @@ Write-Host "   - Web Interface:  http://127.0.0.1:$webPort"
 Write-Host "   - Desktop Hotkey: Ctrl+Shift+E"
 Write-Host ""
 Write-Host "Use STOP ENHANCER.bat (or right-click the floating pill) to shut down."
-Start-Sleep -Seconds 2

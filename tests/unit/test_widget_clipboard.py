@@ -24,6 +24,9 @@ def btn(monkeypatch):
     monkeypatch.setattr(widget.time, "sleep", lambda _s: None)
     mock_ctypes = MagicMock()
     mock_ctypes.windll.user32.GetForegroundWindow.return_value = 100
+    mock_ctypes.windll.user32.IsClipboardFormatAvailable.return_value = 0
+    mock_ctypes.windll.user32.GetClipboardSequenceNumber.return_value = 1
+    mock_ctypes.windll.user32.GetAsyncKeyState.return_value = 0
     monkeypatch.setattr(widget, "ctypes", mock_ctypes)
 
     with patch("tkinter.Canvas"):
@@ -55,6 +58,20 @@ def test_hotkey_backups_before_clear_and_restores_on_empty_selection(btn):
     btn._enhance_and_paste.assert_not_called()
 
 
+def test_hotkey_skips_non_text_clipboard_without_wiping_it(btn):
+    btn._busy = False
+    btn._lock = threading.Lock()
+    widget.pyperclip.paste.return_value = "old clipboard"
+    widget.pyperclip.copy.reset_mock()
+    widget.ctypes.windll.user32.IsClipboardFormatAvailable.return_value = 2  # CF_BITMAP
+
+    btn._hotkey_process()
+
+    widget.pyperclip.copy.assert_not_called()
+    btn._flash_error.assert_not_called()
+    assert btn._busy is False
+
+
 def test_hotkey_restores_original_clipboard_when_api_fails(btn):
     btn._busy = False
     btn._lock = threading.Lock()
@@ -77,6 +94,7 @@ def test_hotkey_keeps_enhanced_result_on_success(btn):
     widget.pyautogui.reset_mock()
     resp = MagicMock()
     resp.status_code = 200
+    resp.headers = {"content-type": "application/json"}
     resp.json.return_value = {"result": "enhanced prompt"}
     widget.requests.post.return_value = resp
 
@@ -152,5 +170,6 @@ def test_json_error_with_charset_is_parsed(btn):
     widget.pyperclip.paste.return_value = "hello"
 
     btn._enhance_and_paste("hello", original="hello")
+    resp.json.assert_called_once()
     btn._flash_error.assert_called_once()
     assert btn._busy is False

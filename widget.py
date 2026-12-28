@@ -115,7 +115,8 @@ class FloatingButton:
         self.root = root
         self.root.overrideredirect(True)
         self.root.wm_attributes("-topmost", True)
-        self.root.wm_attributes("-transparentcolor", BG)  # makes BG see-through
+        if sys.platform == "win32":
+            self.root.wm_attributes("-transparentcolor", BG)  # makes BG see-through
         self.root.configure(bg=BG)
 
         sw = root.winfo_screenwidth()
@@ -236,6 +237,61 @@ class FloatingButton:
     def _flash_error(self) -> None:
         """Flash red for 1.5 seconds, then return to idle."""
         self._set_state("error")
+
+    _NON_TEXT_FORMATS = frozenset({2, 3, 4, 5, 8, 9, 15, 16, 17})
+
+    def _clipboard_has_non_text(self) -> bool:
+        """Return True when the Windows clipboard carries images/files/RTF.
+
+        Clearing such a clipboard with pyperclip.copy("") destroys content the
+        user may have copied intentionally, so the hotkey refuses to run.
+        """
+        if sys.platform != "win32":
+            return False
+        try:
+            user32 = ctypes.windll.user32
+            if not user32.OpenClipboard(None):
+                return False
+            try:
+                return any(user32.IsClipboardFormatAvailable(fmt) for fmt in self._NON_TEXT_FORMATS)
+            finally:
+                user32.CloseClipboard()
+        except Exception:
+            return False
+
+    def _wait_for_modifier_release(self, timeout: float = 0.5) -> None:
+        """Wait briefly until Ctrl/Shift are physically released."""
+        if sys.platform != "win32":
+            time.sleep(0.02)
+            return
+        try:
+            user32 = ctypes.windll.user32
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if not (user32.GetAsyncKeyState(0x11) or user32.GetAsyncKeyState(0x10) or user32.GetAsyncKeyState(0x5E)):
+                    return
+                time.sleep(0.01)
+        except Exception:
+            time.sleep(0.02)
+
+    def _wait_for_clipboard_change(self, timeout: float = 0.5) -> None:
+        """Poll the clipboard sequence number instead of sleeping blindly."""
+        if sys.platform != "win32":
+            time.sleep(0.05)
+            return
+        try:
+            user32 = ctypes.windll.user32
+            start = int(user32.GetClipboardSequenceNumber())
+            if start == 0:
+                time.sleep(0.05)
+                return
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if int(user32.GetClipboardSequenceNumber()) != start:
+                    return
+                time.sleep(0.01)
+        except Exception:
+            time.sleep(0.05)
 
     # ─── Context Menu & Quit ────────────────────────────────────────
 
@@ -428,14 +484,21 @@ class FloatingButton:
             try:
                 if pyautogui is None:
                     raise RuntimeError("pyautogui is unavailable")
+                if self._clipboard_has_non_text():
+                    log.warning("Clipboard contains non-text data; skipping hotkey to avoid wiping it.")
+                    with self._lock:
+                        self._busy = False
+                    self._set_state("idle")
+                    return
                 automation = pyautogui
-                # Release modifier keys so they don't bleed into Ctrl+C
+                # Release modifiers and poll the clipboard sequence instead of
+                # using fixed sleeps that race slow clipboard owners.
+                self._wait_for_modifier_release()
                 automation.keyUp("shift")
                 automation.keyUp("ctrl")
-                time.sleep(0.12)
                 pyperclip.copy("")  # clear AFTER backup so empty selection is detectable
                 automation.hotkey("ctrl", "c")
-                time.sleep(0.25)
+                self._wait_for_clipboard_change()
                 text = (pyperclip.paste() or "").strip()
             except Exception as exc:
                 log.error(f"Hotkey copy sequence failed: {exc}")
@@ -509,24 +572,33 @@ class FloatingButton:
                 },
                 timeout=(5, 45),
                 headers=headers,
+                allow_redirects=False,
             )
-            if resp.status_code == 200:
-                data = resp.json()
-                result = str(data.get("result", data.get("enhanced_prompt", ""))).strip()
-                if result:
-                    pyperclip.copy(result)
-                    time.sleep(0.1)
-                    current_hwnd = self._foreground_hwnd()
-                    if initial_hwnd and current_hwnd and current_hwnd != initial_hwnd:
-                        log.info("Foreground window changed during enhancement; kept result on clipboard without auto-paste.")
-                    else:
-                        pyautogui.hotkey("ctrl", "v")
-                        time.sleep(0.2)
-                    success = True
-                    log.info(f"Successfully enhanced prompt using posture {active_posture}.")
-                else:
-                    log.error("API returned 200 with empty result.")
+            if resp.status_code in (301, 302, 303, 307, 308):
+                log.error("API returned a redirect; refusing to follow it.")
+                self._flash_error()
+            elif resp.status_code == 200:
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if "application/json" not in ctype:
+                    log.error("API returned a non-JSON 200 response.")
                     self._flash_error()
+                else:
+                    data = resp.json()
+                    result = str(data.get("result", data.get("enhanced_prompt", ""))).strip()
+                    if result:
+                        pyperclip.copy(result)
+                        time.sleep(0.1)
+                        current_hwnd = self._foreground_hwnd()
+                        if initial_hwnd and current_hwnd and current_hwnd != initial_hwnd:
+                            log.info("Foreground window changed during enhancement; kept result on clipboard without auto-paste.")
+                        else:
+                            pyautogui.hotkey("ctrl", "v")
+                            time.sleep(0.2)
+                        success = True
+                        log.info(f"Successfully enhanced prompt using posture {active_posture}.")
+                    else:
+                        log.error("API returned 200 with empty result.")
+                        self._flash_error()
             else:
                 ctype = (resp.headers.get("content-type") or "").lower()
                 if "application/json" in ctype:

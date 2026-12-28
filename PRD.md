@@ -72,7 +72,7 @@ Provide an ultra-fast, local-first **Prompt Intelligence Engine** that:
 
 ### FR-5: Multi-Provider Cascade & Graceful Degradation
 - Python backend (`engine/provider.py`) cascades in priority order starting from `DEFAULT_PROVIDER`: `gemini` → `freellmapi` → `openai` → `anthropic` → `ollama` → deterministic offline template.
-- Next.js backend (`route.ts`) cascades Gemini models (`gemini-flash-lite-latest`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite-preview`, `gemini-3.5-flash`) → FreeLLMAPI (`127.0.0.1:3001`).
+- Next.js (`route.ts`) is only a BFF proxy: it validates the request and forwards to the FastAPI engine, which owns the provider cascade. There is no second LLM cascade in the frontend.
 
 ---
 

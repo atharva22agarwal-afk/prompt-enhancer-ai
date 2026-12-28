@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { POST } from "./route";
+import { readBoundedBody } from "@/lib/enhancerProxy";
 import { GET as skillsGET } from "../skills/route";
 
 const upstream = vi.fn();
@@ -187,7 +188,7 @@ describe("BFF POST security headers", () => {
     const req = new Request("http://localhost:3005/api/enhance", {
       method: "POST",
       headers: { host: "localhost:3005", "content-type": "application/json" },
-      body: JSON.stringify({ prompt: "a".repeat(17 * 1024) }),
+      body: JSON.stringify({ prompt: "a".repeat(65 * 1024) }),
     });
 
     const res = await POST(req);
@@ -324,5 +325,40 @@ describe("BFF proxy security and upstream failures", () => {
     const res = await POST(req);
     expect(res.status).toBe(502);
     expect(upstream).not.toHaveBeenCalled();
+  });
+});
+
+describe("BFF bounded request body", () => {
+  it("rejects an invalid Content-Length with 400", async () => {
+    const req = {
+      headers: new Headers({ "content-length": "abc" }),
+      body: null,
+    } as unknown as Request;
+
+    await expect(readBoundedBody(req, 1024)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("rejects a Content-Length above the limit with 413", async () => {
+    const req = {
+      headers: new Headers({ "content-length": String(2048) }),
+      body: null,
+    } as unknown as Request;
+
+    await expect(readBoundedBody(req, 1024)).rejects.toMatchObject({ status: 413 });
+  });
+
+  it("caps a chunked body while reading it", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(2048));
+        controller.close();
+      },
+    });
+    const req = {
+      headers: new Headers(),
+      body: stream,
+    } as unknown as Request;
+
+    await expect(readBoundedBody(req, 1024)).rejects.toMatchObject({ status: 413 });
   });
 });

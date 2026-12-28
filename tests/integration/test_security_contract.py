@@ -174,6 +174,15 @@ def test_oversized_body_returns_413(client):
     assert resp.status_code == 413
 
 
+def test_invalid_content_length_returns_400(client):
+    resp = client.post(
+        "/api/enhance",
+        content="{}",
+        headers={"content-length": "not-a-number"},
+    )
+    assert resp.status_code == 400
+
+
 def test_non_ascii_bearer_returns_401_not_500(client, monkeypatch):
     monkeypatch.setenv("ENHANCER_API_TOKEN", "secrét")
     resp = client.post(

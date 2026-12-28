@@ -1,10 +1,9 @@
-﻿Set-StrictMode -Version Latest
+Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $EnvFile = Join-Path $RepoRoot ".env"
 $EnvLocalFile = Join-Path $RepoRoot ".env.local"
-$PidFile = Join-Path $RepoRoot ".pid"
 
 function Read-DotEnv([string]$Path) {
     $map = @{}
@@ -30,32 +29,63 @@ function Get-ValidPort([string]$Raw, [int]$Default) {
     return $Default
 }
 
-function Stop-OwnedProcess([int]$ProcessId, [string]$Reason) {
+function Read-Pid([string]$Path) {
+    if (-not (Test-Path $Path)) { return 0 }
+    $raw = (Get-Content -Path $Path -ErrorAction SilentlyContinue | Select-Object -First 1)
+    $pid = 0
+    if ($raw -and [int]::TryParse($raw.Trim(), [ref]$pid)) { return $pid }
+    return 0
+}
+
+function Test-RepoProcess([string]$CommandLine, [string]$Marker) {
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $false }
+    $hasRoot = $CommandLine.IndexOf($RepoRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    $hasMarker = $CommandLine.IndexOf($Marker, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    return $hasRoot -and $hasMarker
+}
+
+function Test-WebProcess([string]$CommandLine) {
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $false }
+    $hasNext = $CommandLine.IndexOf("next", [StringComparison]::OrdinalIgnoreCase) -ge 0
+    $hasRoot = $CommandLine.IndexOf($RepoRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    $hasWebDir = $CommandLine.IndexOf("prompt_local", [StringComparison]::OrdinalIgnoreCase) -ge 0
+    return $hasNext -and ($hasRoot -or $hasWebDir)
+}
+
+function Stop-OwnedProcess([int]$ProcessId, [string]$Reason, [string]$Marker, [switch]$Web) {
     if ($ProcessId -le 0) { return }
     $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
-    if (-not $proc) { return }
-    $cmd = [string]$proc.CommandLine
-    $isOwned = (
-        $cmd -like "*$RepoRoot*" -or
-        $cmd -like "*prompt_local*" -or
-        ($cmd -like "*uvicorn*" -and $cmd -like "*server:app*") -or
-        $cmd -like "*widget.py*"
-    )
-    if (-not $isOwned) {
-        Write-Warning "Skipping PID $ProcessId ($Reason) — command line does not look owned by Prompt Enhancer."
+    if (-not $proc) {
+        Remove-Item -Path (Join-Path $RepoRoot $Reason) -Force -ErrorAction SilentlyContinue
         return
     }
-    try {
-        $p = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-        if ($p -and $p.CloseMainWindow()) {
-            $null = $p.WaitForExit(3000)
+    $cmd = [string]$proc.CommandLine
+    $owned = $false
+    if ($Web) {
+        $owned = Test-WebProcess $cmd
+    } else {
+        $owned = Test-RepoProcess $cmd $Marker
+    }
+    if (-not $owned) {
+        Write-Warning "Skipping PID $ProcessId ($Reason) - command line is not repo-owned."
+        return
+    }
+    $p = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if ($p) {
+        try { $null = $p.CloseMainWindow() } catch { }
+        if (-not $p.WaitForExit(3000)) {
+            $kill = taskkill /T /F /PID $ProcessId 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "taskkill failed for PID ${ProcessId}: $kill"
+            }
+            $null = $p.WaitForExit(1000)
         }
-        if (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) {
-            taskkill /T /F /PID $ProcessId | Out-Null
-        }
+    }
+    if (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) {
+        Write-Warning "Could not stop PID $ProcessId ($Reason)."
+    } else {
         Write-Host "Stopped PID $ProcessId ($Reason)."
-    } catch {
-        Write-Warning "Could not stop PID ${ProcessId}: $($_.Exception.Message)"
+        Remove-Item -Path (Join-Path $RepoRoot $Reason) -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -68,27 +98,37 @@ $webPort = Get-ValidPort $envMap["WEB_PORT"] 3005
 
 Write-Host "Stopping Prompt Enhancer..."
 
-# 1. Stop widget tracked in .pid (verify ownership first)
-if (Test-Path $PidFile) {
-    $rawPid = (Get-Content -Path $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-    $widgetPid = 0
-    if ($rawPid -and [int]::TryParse($rawPid.Trim(), [ref]$widgetPid)) {
-        Stop-OwnedProcess -ProcessId $widgetPid -Reason "widget"
-    }
-    Remove-Item -Path $PidFile -Force -ErrorAction SilentlyContinue
-}
+# Stop only PIDs recorded by start.ps1, after verifying the command line.
+Stop-OwnedProcess -ProcessId (Read-Pid (Join-Path $RepoRoot ".widget.pid")) -Reason ".widget.pid" -Marker "widget.py"
+Stop-OwnedProcess -ProcessId (Read-Pid (Join-Path $RepoRoot ".api.pid")) -Reason ".api.pid" -Marker "server:app"
+Stop-OwnedProcess -ProcessId (Read-Pid (Join-Path $RepoRoot ".web.pid")) -Reason ".web.pid" -Marker "next" -Web
+Stop-OwnedProcess -ProcessId (Read-Pid (Join-Path $RepoRoot ".freellmapi.pid")) -Reason ".freellmapi.pid" -Marker "index.js"
 
-# 2. Stop repo-owned listeners on configured API and Web ports
-foreach ($portInfo in @(@{ Port = $apiPort; Name = "FastAPI Engine" }, @{ Port = $webPort; Name = "Web UI" })) {
-    $conns = Get-NetTCPConnection -LocalPort $portInfo.Port -State Listen -ErrorAction SilentlyContinue
-    if ($conns) {
-        $pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique
-        foreach ($procId in $pids) {
-            Stop-OwnedProcess -ProcessId $procId -Reason "$($portInfo.Name) :$($portInfo.Port)"
+# If pid files are missing, fall back to exact port listeners only when the
+# command line is clearly repo-owned (never broad taskkill patterns).
+foreach ($entry in @(
+    @{ Port = $apiPort; Name = "FastAPI Engine"; Marker = "server:app"; Web = $false },
+    @{ Port = $webPort; Name = "Web UI"; Marker = "next"; Web = $true }
+)) {
+    $conns = Get-NetTCPConnection -LocalPort $entry.Port -State Listen -ErrorAction SilentlyContinue
+    if (-not $conns) { continue }
+    foreach ($procId in (($conns | Select-Object -ExpandProperty OwningProcess -Unique))) {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue
+        if (-not $proc) { continue }
+        $cmd = [string]$proc.CommandLine
+        $owned = $false
+        if ($entry.Web) {
+            $owned = Test-WebProcess $cmd
+        } else {
+            $owned = Test-RepoProcess $cmd $entry.Marker
+        }
+        if ($owned) {
+            Stop-OwnedProcess -ProcessId $procId -Reason "listener-$($entry.Port)" -Marker $entry.Marker -Web:$($entry.Web)
+        } else {
+            Write-Warning "Not stopping PID $procId on port $($entry.Port): command line is not repo-owned."
         }
     }
 }
 
-Write-Host ""
-Write-Host "[OK] Prompt Enhancer stopped."
-Start-Sleep -Seconds 1
+Write-Host ''
+Write-Host '[OK] Prompt Enhancer stopped.'

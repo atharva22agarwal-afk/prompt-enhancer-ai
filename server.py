@@ -74,6 +74,20 @@ app.add_middleware(
 )
 
 MAX_REQUEST_BYTES = 64 * 1024
+_ENHANCE_CONCURRENCY = threading.BoundedSemaphore(8)
+
+
+def _enhance_concurrency():
+    """Bound concurrent enhancement requests; fail fast instead of queueing."""
+    if not _ENHANCE_CONCURRENCY.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Too many concurrent enhancements",
+        )
+    try:
+        yield
+    finally:
+        _ENHANCE_CONCURRENCY.release()
 
 
 @app.middleware("http")
@@ -83,17 +97,23 @@ async def security_headers_and_body_limit(request: Request, call_next):
         return JSONResponse({"detail": "Forbidden"}, status_code=403)
 
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-        declared = request.headers.get("content-length")
-        if declared:
-            try:
+            declared = request.headers.get("content-length")
+            if declared is not None:
+                if not declared.isdigit():
+                    return JSONResponse({"detail": "Invalid Content-Length header."}, status_code=400)
                 if int(declared) > MAX_REQUEST_BYTES:
-                    return JSONResponse({"detail": "Request too large"}, status_code=413)
-            except ValueError:
-                pass
-        body = await request.body()
-        if len(body) > MAX_REQUEST_BYTES:
-            return JSONResponse({"detail": "Request too large"}, status_code=413)
-        request._body = body
+                    return JSONResponse({"detail": "Request too large."}, status_code=413)
+
+            # Always enforce the cap while reading, so chunked/encoded bodies cannot
+            # bypass a missing or spoofed Content-Length header.
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > MAX_REQUEST_BYTES:
+                    return JSONResponse({"detail": "Request too large."}, status_code=413)
+                chunks.append(chunk)
+            request._body = b"".join(chunks)
 
     request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
     request.state.request_id = request_id
@@ -204,7 +224,11 @@ def list_skills(q: str = "", reload: bool = False) -> Dict[str, Any]:
     }
 
 
-@app.post("/api/enhance", response_model=None, dependencies=[Depends(local_only)])
+@app.post(
+    "/api/enhance",
+    response_model=None,
+    dependencies=[Depends(local_only), Depends(_enhance_concurrency)],
+)
 def enhance_prompt(req: EnhanceRequest) -> Union[SurgeryResponse, StreamingResponse, Dict[str, Any]]:
     """
     Unified enhancement endpoint.

@@ -1,7 +1,9 @@
 import os
 import re
+import math
 import logging
 import threading
+import time
 from typing import Generator, List, Optional, Tuple, Dict, Any
 from urllib.parse import urlparse
 from dotenv import load_dotenv
@@ -30,7 +32,7 @@ def _env_float(name: str, default: float) -> float:
     except ValueError:
         logger.warning("Invalid %s=%r; using %.1f", name, raw, default)
         return default
-    if value <= 0:
+    if value <= 0 or not math.isfinite(value):
         logger.warning("Invalid %s=%r; using %.1f", name, raw, default)
         return default
     return value
@@ -49,9 +51,10 @@ def _validated_base_url(name: str, raw: Optional[str], default: str) -> str:
     return value
 
 
-GEMINI_TIMEOUT_S = _env_float("ENHANCER_GEMINI_TIMEOUT_S", 60.0)
-ANTHROPIC_TIMEOUT_S = _env_float("ENHANCER_ANTHROPIC_TIMEOUT_S", 60.0)
-SURGERY_TIMEOUT_S = _env_float("ENHANCER_SURGERY_TIMEOUT_S", 20.0)
+GEMINI_TIMEOUT_S = min(_env_float("ENHANCER_GEMINI_TIMEOUT_S", 60.0), 3600.0)
+ANTHROPIC_TIMEOUT_S = min(_env_float("ENHANCER_ANTHROPIC_TIMEOUT_S", 60.0), 3600.0)
+SURGERY_TIMEOUT_S = min(_env_float("ENHANCER_SURGERY_TIMEOUT_S", 20.0), 3600.0)
+TOTAL_BUDGET_S = min(_env_float("ENHANCER_TOTAL_BUDGET_S", 35.0), 300.0)
 
 SYSTEM_PROMPT = """# Prompt Enhancer — Distilled System Prompt
 
@@ -295,15 +298,27 @@ class LLMProviderAdapter:
         )
         valid_cmds = skill_registry.valid_commands()
 
+        started = time.monotonic()
         for provider in self._get_ordered_provider_keys():
+            if time.monotonic() - started >= TOTAL_BUDGET_S:
+                logger.warning("Total enhancement budget exhausted before %s", provider)
+                break
             gen = None
             try:
                 if provider == "gemini" and self.gemini_key:
                     gen = self._gemini_stream(wrapped, sys_prompt, posture, valid_cmds)
                 elif provider == "anthropic" and self.anthropic_key:
                     gen = self._anthropic_stream(wrapped, sys_prompt, posture, valid_cmds)
-                elif provider in ("freellmapi", "openai", "ollama"):
-                    if provider == "openai" and not self.openai_key:
+                elif provider == "freellmapi":
+                    if not self.freellm_base:
+                        continue
+                    gen = self._openai_stream(provider, wrapped, sys_prompt, posture, valid_cmds)
+                elif provider == "openai":
+                    if not self.openai_key:
+                        continue
+                    gen = self._openai_stream(provider, wrapped, sys_prompt, posture, valid_cmds)
+                elif provider == "ollama":
+                    if not self.ollama_base:
                         continue
                     gen = self._openai_stream(provider, wrapped, sys_prompt, posture, valid_cmds)
                 else:
@@ -410,7 +425,11 @@ class LLMProviderAdapter:
         )
         valid_cmds = skill_registry.valid_commands()
 
+        started = time.monotonic()
         for provider in self._get_ordered_provider_keys():
+            if time.monotonic() - started >= TOTAL_BUDGET_S:
+                logger.warning("Total surgery budget exhausted before %s", provider)
+                break
             # 1. Gemini via Instructor
             if provider == "gemini" and self.gemini_key:
                 try:
@@ -420,7 +439,7 @@ class LLMProviderAdapter:
                         api_key=self.gemini_key,
                         http_options=genai.types.HttpOptions(timeout=self.gemini_timeout_ms),
                     )
-                    instructor_client = instructor.from_genai(client=client)
+                    instructor_client = instructor.from_genai(client=client, max_retries=0)
                     resp: SurgeryResponse = instructor_client.chat.completions.create(
                         model=self.gemini_model,
                         response_model=SurgeryResponse,
@@ -457,46 +476,51 @@ class LLMProviderAdapter:
                     logger.warning(f"Instructor Anthropic failed: {exc}, cascading to next provider")
 
             # 3. OpenAI-compatible providers via Instructor: FreeLLMAPI, OpenAI, Ollama
-            if provider in ("freellmapi", "openai", "ollama"):
-                if provider == "freellmapi":
-                    base_url = self.freellm_base
-                    api_key = self.freellm_key or "sk-dummy"
-                    model_name = "auto"
-                    prov_label = "freellmapi"
-                elif provider == "openai":
-                    if not self.openai_key:
-                        continue
-                    base_url = "https://api.openai.com/v1"
-                    api_key = self.openai_key
-                    model_name = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
-                    prov_label = "openai"
-                else:  # ollama
-                    base_url = self.ollama_base
-                    api_key = "ollama"
-                    model_name = self.ollama_model
-                    prov_label = "ollama"
+            if provider == "freellmapi":
+                if not self.freellm_base:
+                    continue
+                base_url = self.freellm_base
+                api_key = self.freellm_key or "sk-dummy"
+                model_name = "auto"
+                prov_label = "freellmapi"
+            elif provider == "openai":
+                if not self.openai_key:
+                    continue
+                base_url = "https://api.openai.com/v1"
+                api_key = self.openai_key
+                model_name = os.environ.get("OPENAI_MODEL", "gpt-4o-mini")
+                prov_label = "openai"
+            elif provider == "ollama":
+                if not self.ollama_base:
+                    continue
+                base_url = self.ollama_base
+                api_key = "ollama"
+                model_name = self.ollama_model
+                prov_label = "ollama"
+            else:
+                continue
 
-                try:
-                    import instructor
-                    from openai import OpenAI
-                    client = OpenAI(
-                        base_url=base_url,
-                        api_key=api_key,
-                        timeout=SURGERY_TIMEOUT_S,
-                        max_retries=0,
-                    )
-                    instructor_client = instructor.from_openai(client, max_retries=0)
-                    resp: SurgeryResponse = instructor_client.chat.completions.create(
-                        model=model_name,
-                        response_model=SurgeryResponse,
-                        messages=[
-                            {"role": "system", "content": sys_prompt},
-                            {"role": "user", "content": wrapped},
-                        ],
-                    )
-                    return self._finalize_surgery_response(resp, prov_label, posture)
-                except Exception as exc:
-                    logger.warning(f"Instructor {prov_label} failed: {exc}")
+            try:
+                import instructor
+                from openai import OpenAI
+                client = OpenAI(
+                    base_url=base_url,
+                    api_key=api_key,
+                    timeout=SURGERY_TIMEOUT_S,
+                    max_retries=0,
+                )
+                instructor_client = instructor.from_openai(client, max_retries=0)
+                resp: SurgeryResponse = instructor_client.chat.completions.create(
+                    model=model_name,
+                    response_model=SurgeryResponse,
+                    messages=[
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": wrapped},
+                    ],
+                )
+                return self._finalize_surgery_response(resp, prov_label, posture)
+            except Exception as exc:
+                logger.warning(f"Instructor {prov_label} failed: {exc}")
 
         # 4. Deterministic offline fallback
         resp = self._offline_surgery_response(prompt, posture, selected_skills=selected_skills)
